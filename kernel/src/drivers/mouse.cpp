@@ -5,6 +5,7 @@
 #include "ioapic.h"
 #include "compositor.h"
 #include "kprint.h"
+#include "irq_lock.h"
 
 namespace {
     constexpr uint16_t PS2_DATA_PORT   = 0x60;
@@ -45,14 +46,9 @@ namespace {
     void mouse_isr(interrupt_frame *frame) {
         (void)frame;
 
-        while (inb(PS2_STATUS_PORT) & 0x01) {
-            uint8_t status = inb(PS2_STATUS_PORT);
+        uint8_t status = inb(PS2_STATUS_PORT);
+        while ((status & 0x01) && (status & 0x20)) {
             uint8_t data = inb(PS2_DATA_PORT);
-
-            // Verify this data came from the auxiliary device (mouse, bit 5 set)
-            if (!(status & 0x20)) {
-                continue;
-            }
 
             g_mouse_bytes[g_mouse_cycle++] = data;
 
@@ -62,6 +58,7 @@ namespace {
                 uint8_t flags = g_mouse_bytes[0];
                 // Byte 0 bit 3 must be 1 in standard PS/2 mouse packets
                 if (!(flags & 0x08)) {
+                    status = inb(PS2_STATUS_PORT);
                     continue; // Out of sync, skip packet
                 }
 
@@ -88,6 +85,7 @@ namespace {
                     if (g_state.y >= static_cast<int32_t>(sh)) g_state.y = sh - 1;
                 }
             }
+            status = inb(PS2_STATUS_PORT);
         }
 
         lapic_eoi();
@@ -99,7 +97,7 @@ namespace {
         "B...........",
         "BB..........",
         "BWB.........",
-        "BWW B.......",
+        "BWWB........",
         "BWWWB.......",
         "BWWWWB......",
         "BWWWWWB.....",
@@ -158,10 +156,12 @@ void mouse_init(void) {
 }
 
 MouseState mouse_get_state(void) {
+    InterruptLock lock;
     return g_state;
 }
 
 void mouse_set_position(int32_t x, int32_t y) {
+    InterruptLock lock;
     g_state.x = x;
     g_state.y = y;
 }
@@ -174,10 +174,11 @@ void mouse_draw_cursor(int32_t x, int32_t y) {
         for (int col = 0; col < 12; ++col) {
             char pixel = cursor_bitmap[row][col];
             if (pixel == 'B') {
-                compositor_fill_rect(x + col, y + row, 1, 1, COLOR_BORDER);
+                compositor_draw_pixel(x + col, y + row, COLOR_BORDER);
             } else if (pixel == 'W') {
-                compositor_fill_rect(x + col, y + row, 1, 1, COLOR_FILL);
+                compositor_draw_pixel(x + col, y + row, COLOR_FILL);
             }
         }
     }
+    compositor_damage(x, y, 12, 18);
 }

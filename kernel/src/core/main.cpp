@@ -141,6 +141,369 @@ void print_hex_bytes(const uint8_t *data, size_t len) {
     }
 }
 
+// =============================================================================
+// Interactive GUI Terminal Window State & Command Handler
+// =============================================================================
+constexpr size_t TERM_MAX_LINES = 64;
+constexpr size_t TERM_LINE_LEN  = 96;
+
+struct TermLine {
+    char     text[TERM_LINE_LEN];
+    uint32_t color;
+};
+
+static TermLine g_term_lines[TERM_MAX_LINES];
+static size_t   g_term_line_count = 0;
+static char     g_term_input[80] = {0};
+static size_t   g_term_input_len = 0;
+static char     g_term_cwd[128] = "/";
+
+static void term_push_line(const char *txt, uint32_t col = 0xFFCCCCCC) {
+    if (g_term_line_count >= TERM_MAX_LINES) {
+        for (size_t i = 0; i < TERM_MAX_LINES - 1; ++i) {
+            g_term_lines[i] = g_term_lines[i + 1];
+        }
+        g_term_line_count = TERM_MAX_LINES - 1;
+    }
+    strncpy(g_term_lines[g_term_line_count].text, txt ? txt : "", TERM_LINE_LEN - 1);
+    g_term_lines[g_term_line_count].text[TERM_LINE_LEN - 1] = '\0';
+    g_term_lines[g_term_line_count].color = col;
+    g_term_line_count++;
+}
+
+static void term_init_history(void) {
+    g_term_line_count = 0;
+    g_term_input_len = 0;
+    g_term_input[0] = '\0';
+    strcpy(g_term_cwd, "/");
+
+    term_push_line("LixOS Unix Shell v2.0 (tty1)", 0xFF00FF66);
+    term_push_line("root@lixos:/# uname -a", 0xFFFFFFFF);
+    term_push_line("LixOS 2.0.0-freestanding x86_64 SMP 2026", 0xFFCCCCCC);
+    term_push_line("root@lixos:/# ls -la /", 0xFFFFFFFF);
+    term_push_line("drwxr-xr-x  2 root root  1024 /", 0xFF58A6FF);
+    term_push_line("-rwxr-xr-x  1 root root  8760 sh.elf", 0xFF3FB950);
+    term_push_line("-rwxr-xr-x  1 root root  1376 hello.elf", 0xFF3FB950);
+    term_push_line("-rwxr-xr-x  1 root root  6024 netclient.elf", 0xFF3FB950);
+    term_push_line("-rw-r--r--  1 root root    57 hello.txt", 0xFFCCCCCC);
+    term_push_line("root@lixos:/# /netclient.elf", 0xFFFFFFFF);
+    term_push_line("[OK] Connected 10.0.2.2:80 | HTTP GET Sent | Exit 0", 0xFF00FF66);
+}
+
+static void redraw_terminal_window(Window *win) {
+    if (!win || !win->active) return;
+
+    wm_fill_rect_surface(&win->surface, 0, 0, win->w, win->h, 0xFF0C0C0C);
+
+    int32_t line_h = 18;
+    int32_t max_rows = (win->h - 24) / line_h;
+    if (max_rows < 2) max_rows = 2;
+
+    size_t visible_history = static_cast<size_t>(max_rows - 1);
+    size_t start_idx = (g_term_line_count > visible_history) ? (g_term_line_count - visible_history) : 0;
+
+    int32_t y = 12;
+    for (size_t i = start_idx; i < g_term_line_count; ++i) {
+        wm_draw_string_surface(&win->surface, 12, y, g_term_lines[i].text, g_term_lines[i].color);
+        y += line_h;
+    }
+
+    char prompt_line[220];
+    strcpy(prompt_line, "root@lixos:");
+    strcat(prompt_line, g_term_cwd);
+    strcat(prompt_line, "# ");
+    strcat(prompt_line, g_term_input);
+    strcat(prompt_line, "_");
+    wm_draw_string_surface(&win->surface, 12, y, prompt_line, 0xFFFFFFFF);
+}
+
+static void term_resolve_path(const char *arg, char *out, size_t max_len) {
+    if (!arg || arg[0] == '\0') {
+        strncpy(out, g_term_cwd, max_len - 1);
+        out[max_len - 1] = '\0';
+        return;
+    }
+    if (arg[0] == '/') {
+        strncpy(out, arg, max_len - 1);
+        out[max_len - 1] = '\0';
+    } else {
+        strncpy(out, g_term_cwd, max_len - 1);
+        out[max_len - 1] = '\0';
+        size_t clen = strlen(out);
+        if (clen > 0 && out[clen - 1] != '/' && clen + 1 < max_len) {
+            strcat(out, "/");
+        }
+        size_t rem = max_len - strlen(out) - 1;
+        strncpy(out + strlen(out), arg, rem);
+        out[max_len - 1] = '\0';
+    }
+}
+
+static void term_execute_command(char *line) {
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line == '\0') return;
+
+    char *cmd = line;
+    char *arg = nullptr;
+    char *p = line;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    if (*p != '\0') {
+        *p = '\0';
+        arg = p + 1;
+        while (*arg == ' ' || *arg == '\t') arg++;
+        if (*arg == '\0') arg = nullptr;
+    }
+
+    if (strcmp(cmd, "help") == 0) {
+        term_push_line("Commands: help, uname, pwd, cd, ls, cat, echo", 0xFF58A6FF);
+        term_push_line("          clear, theme, exit", 0xFF58A6FF);
+    } else if (strcmp(cmd, "uname") == 0) {
+        term_push_line("LixOS 2.0.0-freestanding x86_64 SMP 2026", 0xFFCCCCCC);
+    } else if (strcmp(cmd, "pwd") == 0) {
+        term_push_line(g_term_cwd, 0xFFCCCCCC);
+    } else if (strcmp(cmd, "clear") == 0) {
+        g_term_line_count = 0;
+    } else if (strcmp(cmd, "echo") == 0) {
+        term_push_line(arg ? arg : "", 0xFFFFFFFF);
+    } else if (strcmp(cmd, "cd") == 0) {
+        if (!arg || strcmp(arg, "/") == 0 || strcmp(arg, "~") == 0) {
+            strcpy(g_term_cwd, "/");
+        } else if (strcmp(arg, "..") == 0) {
+            size_t len = strlen(g_term_cwd);
+            while (len > 1 && g_term_cwd[len - 1] != '/') len--;
+            if (len > 1 && g_term_cwd[len - 1] == '/') len--;
+            g_term_cwd[len] = '\0';
+        } else {
+            char target[128];
+            term_resolve_path(arg, target, sizeof(target));
+            vfs_node *node = vfs_lookup(target);
+            if (!node || node->type != vfs_node_type::DIRECTORY) {
+                term_push_line("cd: no such directory", 0xFFFF6B6B);
+            } else {
+                strcpy(g_term_cwd, target);
+            }
+        }
+    } else if (strcmp(cmd, "ls") == 0) {
+        char target[128];
+        term_resolve_path((arg && arg[0] != '-') ? arg : nullptr, target, sizeof(target));
+        int fd = vfs_open(target, O_RDONLY | O_DIRECTORY);
+        if (fd < 0) {
+            term_push_line("ls: cannot open directory", 0xFFFF6B6B);
+        } else {
+            vfs_dirent de{};
+            uint32_t idx = 0;
+            while (vfs_readdir(fd, idx, &de) == 1) {
+                idx++;
+                if (strcmp(de.name, ".") == 0 || strcmp(de.name, "..") == 0) continue;
+                char row[TERM_LINE_LEN];
+                if (de.type == vfs_node_type::DIRECTORY) {
+                    strcpy(row, "  [DIR ] ");
+                    strncpy(row + 9, de.name, TERM_LINE_LEN - 10);
+                    row[TERM_LINE_LEN - 1] = '\0';
+                    term_push_line(row, 0xFF58A6FF);
+                } else {
+                    strcpy(row, "  [FILE] ");
+                    strncpy(row + 9, de.name, TERM_LINE_LEN - 10);
+                    row[TERM_LINE_LEN - 1] = '\0';
+                    term_push_line(row, 0xFF3FB950);
+                }
+            }
+            vfs_close(fd);
+        }
+    } else if (strcmp(cmd, "cat") == 0) {
+        if (!arg) {
+            term_push_line("cat: missing file operand", 0xFFFF6B6B);
+        } else {
+            char target[128];
+            term_resolve_path(arg, target, sizeof(target));
+            int fd = vfs_open(target, O_RDONLY);
+            if (fd < 0) {
+                term_push_line("cat: file not found", 0xFFFF6B6B);
+            } else {
+                char buf[192];
+                int64_t r = vfs_read(fd, buf, sizeof(buf) - 1);
+                vfs_close(fd);
+                if (r > 0) {
+                    buf[r] = '\0';
+                    size_t start = 0;
+                    for (int64_t i = 0; i <= r; ++i) {
+                        if (buf[i] == '\n' || buf[i] == '\0') {
+                            buf[i] = '\0';
+                            if (i > static_cast<int64_t>(start)) {
+                                term_push_line(buf + start, 0xFFCCCCCC);
+                            }
+                            start = static_cast<size_t>(i + 1);
+                        }
+                    }
+                }
+            }
+        }
+    } else if (strcmp(cmd, "theme") == 0) {
+        const ThemeConfig &cur = wm_get_theme();
+        if (cur.layout == DesktopLayout::MACOS_DOCK) {
+            wm_set_theme(themes::CYBERPUNK_GOLD);
+            term_push_line("Theme switched to: Cyberpunk Gold", 0xFFFFBE0B);
+        } else if (strcmp(cur.name, "Cyberpunk Gold") == 0) {
+            wm_set_theme(themes::WINDOWS_10_DARK);
+            term_push_line("Theme switched to: Windows 10 Dark", 0xFF58A6FF);
+        } else {
+            wm_set_theme(themes::MACOS_DARK);
+            term_push_line("Theme switched to: macOS Monterey Dark", 0xFF3FB950);
+        }
+    } else if (strcmp(cmd, "exit") == 0 || strcmp(cmd, "shutdown") == 0) {
+        acpi_shutdown();
+    } else {
+        char err[TERM_LINE_LEN];
+        strcpy(err, "sh: command not found: ");
+        strncpy(err + 23, cmd, TERM_LINE_LEN - 24);
+        err[TERM_LINE_LEN - 1] = '\0';
+        term_push_line(err, 0xFFFF6B6B);
+    }
+}
+
+static void terminal_on_key(Window *win, char c) {
+    if (!win || !win->active) return;
+
+    if (c == '\b') {
+        if (g_term_input_len > 0) {
+            g_term_input_len--;
+            g_term_input[g_term_input_len] = '\0';
+        }
+    } else if (c == '\n' || c == '\r') {
+        char echo_line[220];
+        strcpy(echo_line, "root@lixos:");
+        strcat(echo_line, g_term_cwd);
+        strcat(echo_line, "# ");
+        strcat(echo_line, g_term_input);
+        term_push_line(echo_line, 0xFFFFFFFF);
+
+        char cmd_copy[80];
+        strcpy(cmd_copy, g_term_input);
+        g_term_input_len = 0;
+        g_term_input[0] = '\0';
+
+        term_execute_command(cmd_copy);
+    } else if (c >= 32 && c <= 126) {
+        if (g_term_input_len + 1 < sizeof(g_term_input)) {
+            g_term_input[g_term_input_len++] = c;
+            g_term_input[g_term_input_len] = '\0';
+        }
+    }
+
+    redraw_terminal_window(win);
+    wm_mark_dirty();
+}
+
+// Interactive Settings Window state & handlers
+static const char *g_settings_pkg_status = "Package: /cyberpunk.lixtheme (Font Bundled)";
+static const char *g_settings_net_status = "Network: Intel e1000 (52:54:00:12:34:56) | Link: UP";
+
+static void redraw_settings_window(Window *win) {
+    if (!win || !win->active) return;
+
+    const ThemeConfig &t = wm_get_theme();
+    bool is_win10 = (t.layout == DesktopLayout::WINDOWS_10);
+
+    wm_fill_rect_surface(&win->surface, 0, 0, win->w, win->h, t.window_bg);
+    wm_draw_string_surface(&win->surface, 16, 16, "Desktop Appearance & Themes", 0xFF58A6FF);
+    wm_fill_rect_surface(&win->surface, 16, 36, 428, 1, 0xFF333333);
+
+    // Layout choices (Dual desktop layouts)
+    wm_draw_string_surface(&win->surface, 16, 40, "Desktop Layout Preset:", 0xFFFFFFFF);
+
+    // Button 1: Windows 10
+    uint32_t b1_bg = is_win10 ? t.accent_color : 0xFF2A2A2A;
+    wm_fill_rect_surface(&win->surface, 20, 58, 200, 26, b1_bg);
+    if (!is_win10) {
+        wm_draw_rect_surface(&win->surface, 20, 58, 200, 26, 0xFF555555);
+    }
+    wm_draw_string_surface(&win->surface, 32, 63,
+                           is_win10 ? "[*] Windows 10 Classic" : "[ ] Windows 10 Classic",
+                           is_win10 ? 0xFFFFFFFF : 0xFFCCCCCC);
+
+    // Button 2: macOS GNOME
+    uint32_t b2_bg = !is_win10 ? t.accent_color : 0xFF2A2A2A;
+    wm_fill_rect_surface(&win->surface, 230, 58, 200, 26, b2_bg);
+    if (is_win10) {
+        wm_draw_rect_surface(&win->surface, 230, 58, 200, 26, 0xFF555555);
+    }
+    wm_draw_string_surface(&win->surface, 242, 63,
+                           !is_win10 ? "[*] macOS / GNOME Dock" : "[ ] macOS / GNOME Dock",
+                           !is_win10 ? 0xFFFFFFFF : 0xFFCCCCCC);
+
+    // Theme Package Export / Import (Milestone 11.5)
+    wm_draw_string_surface(&win->surface, 16, 94, "Shareable Theme Packages (.lixtheme):", 0xFFFFFFFF);
+    wm_fill_rect_surface(&win->surface, 20, 112, 190, 26, 0xFF238636);
+    wm_draw_string_surface(&win->surface, 28, 117, "[Export .lixtheme]", 0xFFFFFFFF);
+
+    wm_fill_rect_surface(&win->surface, 220, 112, 190, 26, 0xFF1F6FEB);
+    wm_draw_string_surface(&win->surface, 228, 117, "[Import .lixtheme]", 0xFFFFFFFF);
+
+    wm_draw_string_surface(&win->surface, 20, 146, g_settings_pkg_status, 0xFFFFBE0B);
+    wm_draw_string_surface(&win->surface, 20, 164, "Security: Passive-Data Enforced (No Code)", 0xFF3FB950);
+
+    // Hardware Specifications panel
+    wm_fill_rect_surface(&win->surface, 16, 186, 428, 122, 0xFF141414);
+    wm_draw_rect_surface(&win->surface, 16, 186, 428, 122, 0xFF333333);
+    wm_draw_string_surface(&win->surface, 24, 194, "System & Network Engine:", 0xFF58A6FF);
+    wm_draw_string_surface(&win->surface, 24, 212, "OS: LixOS v2 (x86_64 SMP Freestanding Kernel)", 0xFFFFFFFF);
+    wm_draw_string_surface(&win->surface, 24, 230, "Compositor: Double-Buffered Damage-Tracking", 0xFF3FB950);
+    if (compositor_get_width() >= 1920) {
+        wm_draw_string_surface(&win->surface, 24, 248, "Display: 1920x1080 ARGB32 | PS/2 Mouse & Key", 0xFFCCCCCC);
+    } else {
+        wm_draw_string_surface(&win->surface, 24, 248, "Display: 1280x800 ARGB32 | PS/2 Mouse & Key", 0xFFCCCCCC);
+    }
+    wm_draw_string_surface(&win->surface, 24, 266, "Theme Engine: Safe Fallback & Data Packages", 0xFFD29922);
+    wm_draw_string_surface(&win->surface, 24, 284, g_settings_net_status, 0xFF3FB950);
+}
+
+static void settings_on_click(Window *win, int32_t rx, int32_t ry) {
+    if (!win) return;
+
+    // Button 1: Windows 10 Classic
+    if (rx >= 20 && rx < 220 && ry >= 58 && ry < 84) {
+        g_settings_pkg_status = "Theme: Windows 10 Dark (Classic Layout)";
+        wm_set_theme(themes::WINDOWS_10_DARK);
+        return;
+    }
+
+    // Button 2: macOS / GNOME Dock
+    if (rx >= 230 && rx < 430 && ry >= 58 && ry < 84) {
+        g_settings_pkg_status = "Theme: macOS Monterey Dark (Dock Layout)";
+        wm_set_theme(themes::MACOS_DARK);
+        return;
+    }
+
+    // Export .lixtheme
+    if (rx >= 20 && rx < 210 && ry >= 112 && ry < 138) {
+        if (theme_export_package("/user_theme.lixtheme", wm_get_theme(), "LixOS User", true) >= 0) {
+            g_settings_pkg_status = "Exported: /user_theme.lixtheme (OK)";
+        } else {
+            g_settings_pkg_status = "Export failed (VFS error)";
+        }
+        redraw_settings_window(win);
+        wm_mark_dirty();
+        return;
+    }
+
+    // Import / Toggle Cyberpunk .lixtheme
+    if (rx >= 220 && rx < 410 && ry >= 112 && ry < 138) {
+        if (strcmp(wm_get_theme().name, "Cyberpunk Gold") == 0) {
+            g_settings_pkg_status = "Restored: Windows 10 Dark (Default)";
+            wm_set_theme(themes::WINDOWS_10_DARK);
+        } else if (theme_apply_package("/cyberpunk.lixtheme")) {
+            g_settings_pkg_status = "Imported: /cyberpunk.lixtheme (Active)";
+            redraw_settings_window(win);
+            wm_mark_dirty();
+        } else {
+            g_settings_pkg_status = "Import failed -> Safe Fallback Active";
+            redraw_settings_window(win);
+            wm_mark_dirty();
+        }
+        return;
+    }
+}
+
 // Kernel Entry Point
 extern "C" void _start(void) {
     // 1. Early serial port initialization
@@ -202,6 +565,57 @@ extern "C" void _start(void) {
     vmm_init(memmap_request.response, k_phys, k_virt, hhdm_offset);
     kprintf("[ OK ] Virtual Memory Manager Initialized (PML4: 0x%p)\n",
             reinterpret_cast<void*>(vmm_get_kernel_pml4()));
+
+    // VMM Range Mapping Regression Check (Unaligned & Boundary Cases)
+    {
+        uint64_t test_pml4 = vmm_create_address_space();
+        uint64_t phys_blk = pmm_alloc_pages(2);
+        if (!test_pml4 || !phys_blk) {
+            panic("VMM Test: Failed to allocate test address space or pages!");
+        }
+
+        // Case 1: Unaligned matching-offset range spanning 2 pages (0x400800..0x401800)
+        vmm_map_range(test_pml4, 0x400800, phys_blk + 0x800, 0x1000,
+                      vmm_flags::PRESENT | vmm_flags::WRITABLE | vmm_flags::USER);
+        if (vmm_virt_to_phys(test_pml4, 0x400000) != phys_blk ||
+            vmm_virt_to_phys(test_pml4, 0x401000) != phys_blk + PAGE_SIZE ||
+            vmm_virt_to_phys(test_pml4, 0x402000) != 0) {
+            panic("VMM Test Failed: Unaligned 2-page range mapping mismatch!");
+        }
+
+        // Case 2: Unaligned range fitting within 1 page (0x500F00..0x501000)
+        vmm_map_range(test_pml4, 0x500F00, phys_blk + 0xF00, 0x100,
+                      vmm_flags::PRESENT | vmm_flags::USER);
+        if (vmm_virt_to_phys(test_pml4, 0x500000) != phys_blk ||
+            vmm_virt_to_phys(test_pml4, 0x501000) != 0) {
+            panic("VMM Test Failed: Single-page unaligned range mapping mismatch!");
+        }
+
+        // Case 3: Tiny range crossing page boundary (0x700FF0..0x701010)
+        vmm_map_range(test_pml4, 0x700FF0, phys_blk + 0xFF0, 0x20,
+                      vmm_flags::PRESENT | vmm_flags::USER);
+        if (vmm_virt_to_phys(test_pml4, 0x700000) != phys_blk ||
+            vmm_virt_to_phys(test_pml4, 0x701000) != phys_blk + PAGE_SIZE) {
+            panic("VMM Test Failed: Boundary-crossing range mapping mismatch!");
+        }
+
+        // Case 4: Mismatched sub-page offsets must be rejected cleanly
+        vmm_map_range(test_pml4, 0x600800, phys_blk + 0x400, 0x1000,
+                      vmm_flags::PRESENT | vmm_flags::USER);
+        if (vmm_virt_to_phys(test_pml4, 0x600000) != 0) {
+            panic("VMM Test Failed: Mismatched-offset range was mapped instead of rejected!");
+        }
+
+        // Unmap virtual aliases before destroying address space so shared phys_blk isn't double-freed
+        vmm_unmap_page(test_pml4, 0x400000);
+        vmm_unmap_page(test_pml4, 0x401000);
+        vmm_unmap_page(test_pml4, 0x500000);
+        vmm_unmap_page(test_pml4, 0x700000);
+        vmm_unmap_page(test_pml4, 0x701000);
+        vmm_destroy_address_space(test_pml4);
+        pmm_free_pages(phys_blk, 2);
+        kprintf("[ OK ] VMM Range Mapping Sanity Check Passed (Unaligned, Boundary & Offset Guard).\n");
+    }
 
     // 10. Local APIC & Periodic Timer
     lapic_init(hhdm_offset);
@@ -638,6 +1052,139 @@ extern "C" void _start(void) {
         panic("SECURITY FAULT: Plaintext found in raw disk sector!");
     }
     kprintf("[ OK ] Raw Disk Inspection: 100%% Ciphertext Confirmed (Zero Plaintext on Disk).\n");
+
+    // ext2 Filename & Directory Entry Validation Check (Non-destructive)
+    {
+        char too_long[260];
+        memset(too_long, 'a', 256);
+        too_long[256] = '\0';
+        char slash_path[264];
+        slash_path[0] = '/';
+        memcpy(slash_path + 1, too_long, 257);
+
+        if (vfs_open(slash_path, O_CREAT | O_RDWR, 0644) >= 0) {
+            panic("ext2 Test Failed: Accepted >255-byte filename!");
+        }
+        if (ext2_root->ops->create(ext2_root, "", 0644) != nullptr ||
+            ext2_root->ops->create(ext2_root, ".", 0644) != nullptr ||
+            ext2_root->ops->create(ext2_root, "..", 0644) != nullptr ||
+            ext2_root->ops->create(ext2_root, "bad/name", 0644) != nullptr) {
+            panic("ext2 Test Failed: Accepted invalid filename in ext2_op_create!");
+        }
+        kprintf("[ OK ] ext2 Filename & Directory Validation Guard Passed.\n");
+    }
+
+#ifdef LIXOS_TEST_EXT2_STRESS
+    // ext2 Multi-Block Directory Expansion & Indirect Write Stress Test
+    {
+        kprintf("\n[EXT2-STRESS] Testing Multi-Block Directory Expansion & Indirect File Writes...\n");
+        constexpr int STRESS_FILES = 55;
+        for (int i = 0; i < STRESS_FILES; ++i) {
+            char fpath[64];
+            // Name ~24 chars -> dirent ~32 bytes -> 32 entries fill 1024B block -> forces multi-block dir
+            const char *prefix = "/stress_file_entry_";
+            size_t p_len = strlen(prefix);
+            memcpy(fpath, prefix, p_len);
+            fpath[p_len]     = '0' + (i / 10);
+            fpath[p_len + 1] = '0' + (i % 10);
+            fpath[p_len + 2] = '.';
+            fpath[p_len + 3] = 't';
+            fpath[p_len + 4] = 'x';
+            fpath[p_len + 5] = 't';
+            fpath[p_len + 6] = '\0';
+
+            int fd = vfs_open(fpath, O_CREAT | O_RDWR | O_TRUNC, 0644);
+            if (fd < 0) {
+                panic("ext2 Stress Failed: Could not create file across full directory block!");
+            }
+            int64_t wr = vfs_write(fd, fpath, strlen(fpath));
+            vfs_close(fd);
+            if (wr != static_cast<int64_t>(strlen(fpath))) {
+                panic("ext2 Stress Failed: Write mismatch on created file!");
+            }
+        }
+
+        // Verify all 55 files can be looked up and read back accurately
+        for (int i = 0; i < STRESS_FILES; ++i) {
+            char fpath[64];
+            const char *prefix = "/stress_file_entry_";
+            size_t p_len = strlen(prefix);
+            memcpy(fpath, prefix, p_len);
+            fpath[p_len]     = '0' + (i / 10);
+            fpath[p_len + 1] = '0' + (i % 10);
+            fpath[p_len + 2] = '.';
+            fpath[p_len + 3] = 't';
+            fpath[p_len + 4] = 'x';
+            fpath[p_len + 5] = 't';
+            fpath[p_len + 6] = '\0';
+
+            int fd = vfs_open(fpath, O_RDONLY);
+            if (fd < 0) {
+                panic("ext2 Stress Failed: Created file missing on lookup!");
+            }
+            char rbuf[64] = {0};
+            int64_t rd = vfs_read(fd, rbuf, sizeof(rbuf) - 1);
+            vfs_close(fd);
+            if (rd != static_cast<int64_t>(strlen(fpath)) || strcmp(rbuf, fpath) != 0) {
+                panic("ext2 Stress Failed: Readback mismatch on multi-block dir file!");
+            }
+        }
+
+        // Test long filename (120 chars)
+        char long_path[132];
+        long_path[0] = '/';
+        for (int i = 1; i <= 120; ++i) long_path[i] = 'x';
+        long_path[121] = '\0';
+        int lfd = vfs_open(long_path, O_CREAT | O_RDWR | O_TRUNC, 0644);
+        if (lfd < 0) {
+            panic("ext2 Stress Failed: Could not create 120-char filename!");
+        }
+        vfs_write(lfd, "LONG_OK", 7);
+        vfs_close(lfd);
+
+        int lfd_r = vfs_open(long_path, O_RDONLY);
+        char lbuf[16] = {0};
+        if (lfd_r < 0 || vfs_read(lfd_r, lbuf, 7) != 7 || strcmp(lbuf, "LONG_OK") != 0) {
+            panic("ext2 Stress Failed: 120-char filename readback failed!");
+        }
+        vfs_close(lfd_r);
+
+        // Test >12KB file write/read (exercises singly-indirect blocks on 1024B ext2)
+        constexpr size_t BIG_SIZE = 16 * 1024;
+        uint8_t *big_w = static_cast<uint8_t *>(kmalloc(BIG_SIZE));
+        uint8_t *big_r = static_cast<uint8_t *>(kmalloc(BIG_SIZE));
+        if (!big_w || !big_r) {
+            panic("ext2 Stress Failed: Out of heap for 16KB buffer!");
+        }
+        for (size_t i = 0; i < BIG_SIZE; ++i) {
+            big_w[i] = static_cast<uint8_t>((i * 37 + 13) & 0xFF);
+        }
+        int bfd = vfs_open("/indirect_16k.bin", O_CREAT | O_RDWR | O_TRUNC, 0644);
+        if (bfd < 0 || vfs_write(bfd, big_w, BIG_SIZE) != static_cast<int64_t>(BIG_SIZE)) {
+            panic("ext2 Stress Failed: 16KB indirect file write failed!");
+        }
+        vfs_close(bfd);
+
+        int bfd_r = vfs_open("/indirect_16k.bin", O_RDONLY);
+        if (bfd_r < 0 || vfs_read(bfd_r, big_r, BIG_SIZE) != static_cast<int64_t>(BIG_SIZE)) {
+            panic("ext2 Stress Failed: 16KB indirect file read failed!");
+        }
+        vfs_close(bfd_r);
+        if (memcmp(big_w, big_r, BIG_SIZE) != 0) {
+            panic("ext2 Stress Failed: 16KB indirect file data corruption!");
+        }
+        kfree(big_w);
+        kfree(big_r);
+
+        // Verify readdir enumerates root directory without errors and sees new dir size > 1024
+        vfs_node *root = vfs_get_root();
+        if (!root || root->length <= 1024) {
+            panic("ext2 Stress Failed: Root directory did not expand beyond 1024 bytes!");
+        }
+        kprintf("[ OK ] ext2 Stress Passed: 55 files + 120-char file + 16KB indirect file (dir size = %u bytes).\n",
+                static_cast<unsigned int>(root->length));
+    }
+#endif
 
     // =========================================================================
     // Milestone 9.1 & 9.2: TSS, Fast Syscall Interface (MSRs/syscall/sysret)
@@ -1184,64 +1731,17 @@ extern "C" void kernel_resume_after_syscall_test(int exit_code) {
     // 3. Create Sample Windows: Terminal & System Settings
     Window *win_term = wm_create_window("LixOS Terminal (Ring 3)", 60, 80, 480, 300);
     if (win_term) {
-        // Draw terminal content
-        wm_fill_rect_surface(&win_term->surface, 0, 0, 480, 300, 0xFF0C0C0C);
-        wm_draw_string_surface(&win_term->surface, 12, 12, "LixOS Unix Shell v2.0 (tty1)", 0xFF00FF66);
-        wm_draw_string_surface(&win_term->surface, 12, 32, "root@lixos:/# uname -a", 0xFFFFFFFF);
-        wm_draw_string_surface(&win_term->surface, 12, 52, "LixOS 2.0.0-freestanding x86_64 SMP 2026", 0xFFCCCCCC);
-        wm_draw_string_surface(&win_term->surface, 12, 76, "root@lixos:/# ls -la /", 0xFFFFFFFF);
-        wm_draw_string_surface(&win_term->surface, 12, 96, "drwxr-xr-x  2 root root  1024 /", 0xFF58A6FF);
-        wm_draw_string_surface(&win_term->surface, 12, 114, "-rwxr-xr-x  1 root root  8760 sh.elf", 0xFF3FB950);
-        wm_draw_string_surface(&win_term->surface, 12, 132, "-rwxr-xr-x  1 root root  1376 hello.elf", 0xFF3FB950);
-        wm_draw_string_surface(&win_term->surface, 12, 150, "-rwxr-xr-x  1 root root  6024 netclient.elf", 0xFF3FB950);
-        wm_draw_string_surface(&win_term->surface, 12, 168, "-rw-r--r--  1 root root    57 hello.txt", 0xFFCCCCCC);
-        wm_draw_string_surface(&win_term->surface, 12, 192, "root@lixos:/# /netclient.elf", 0xFFFFFFFF);
-        wm_draw_string_surface(&win_term->surface, 12, 210, "[OK] Connected 10.0.2.2:80 | HTTP GET Sent | Exit 0", 0xFF00FF66);
-        wm_draw_string_surface(&win_term->surface, 12, 234, "root@lixos:/# _", 0xFFFFFFFF);
+        term_init_history();
+        win_term->on_redraw = redraw_terminal_window;
+        win_term->on_key    = terminal_on_key;
+        redraw_terminal_window(win_term);
     }
 
     Window *win_settings = wm_create_window("LixOS System Settings", 420, 160, 460, 320);
     if (win_settings) {
-        // Draw Settings content with widget styling
-        wm_fill_rect_surface(&win_settings->surface, 0, 0, 460, 320, 0xFF1E1E1E);
-        wm_draw_string_surface(&win_settings->surface, 16, 16, "Desktop Appearance & Themes", 0xFF58A6FF);
-        wm_fill_rect_surface(&win_settings->surface, 16, 36, 428, 1, 0xFF333333);
-
-        // Layout choices (Dual desktop layouts)
-        wm_draw_string_surface(&win_settings->surface, 16, 40, "Desktop Layout Preset:", 0xFFFFFFFF);
-        // Button 1: Windows 10
-        wm_fill_rect_surface(&win_settings->surface, 20, 58, 200, 26, 0xFF0078D4);
-        wm_draw_string_surface(&win_settings->surface, 32, 63, "[*] Windows 10 Classic", 0xFFFFFFFF);
-
-        // Button 2: macOS GNOME
-        wm_fill_rect_surface(&win_settings->surface, 230, 58, 200, 26, 0xFF2A2A2A);
-        wm_draw_rect_surface(&win_settings->surface, 230, 58, 200, 26, 0xFF555555);
-        wm_draw_string_surface(&win_settings->surface, 242, 63, "[ ] macOS / GNOME Dock", 0xFFCCCCCC);
-
-        // Theme Package Export / Import (Milestone 11.5)
-        wm_draw_string_surface(&win_settings->surface, 16, 94, "Shareable Theme Packages (.lixtheme):", 0xFFFFFFFF);
-        wm_fill_rect_surface(&win_settings->surface, 20, 112, 190, 26, 0xFF238636); // Green button
-        wm_draw_string_surface(&win_settings->surface, 28, 117, "[Export .lixtheme]", 0xFFFFFFFF);
-
-        wm_fill_rect_surface(&win_settings->surface, 220, 112, 190, 26, 0xFF1F6FEB); // Blue button
-        wm_draw_string_surface(&win_settings->surface, 228, 117, "[Import .lixtheme]", 0xFFFFFFFF);
-
-        wm_draw_string_surface(&win_settings->surface, 20, 146, "Package: /cyberpunk.lixtheme (Font Bundled)", 0xFFFFBE0B);
-        wm_draw_string_surface(&win_settings->surface, 20, 164, "Security: Passive-Data Enforced (No Code)", 0xFF3FB950);
-
-        // Hardware Specifications panel
-        wm_fill_rect_surface(&win_settings->surface, 16, 186, 428, 122, 0xFF141414);
-        wm_draw_rect_surface(&win_settings->surface, 16, 186, 428, 122, 0xFF333333);
-        wm_draw_string_surface(&win_settings->surface, 24, 194, "System & Network Engine:", 0xFF58A6FF);
-        wm_draw_string_surface(&win_settings->surface, 24, 212, "OS: LixOS v2 (x86_64 SMP Freestanding Kernel)", 0xFFFFFFFF);
-        wm_draw_string_surface(&win_settings->surface, 24, 230, "Compositor: Double-Buffered Damage-Tracking", 0xFF3FB950);
-        if (compositor_get_width() >= 1920) {
-            wm_draw_string_surface(&win_settings->surface, 24, 248, "Display: 1920x1080 ARGB32 | PS/2 Mouse & Keyboard", 0xFFCCCCCC);
-        } else {
-            wm_draw_string_surface(&win_settings->surface, 24, 248, "Display: 1280x800 ARGB32 | PS/2 Mouse & Keyboard", 0xFFCCCCCC);
-        }
-        wm_draw_string_surface(&win_settings->surface, 24, 266, "Theme Engine: Safe Fallback & Data Packages", 0xFFD29922);
-        wm_draw_string_surface(&win_settings->surface, 24, 284, "Network: Intel e1000 (52:54:00:12:34:56) | Link: UP", 0xFF3FB950);
+        win_settings->on_redraw = redraw_settings_window;
+        win_settings->on_click  = settings_on_click;
+        redraw_settings_window(win_settings);
     }
 
     // 4. Focus terminal window and render initial Windows 10 desktop layout
@@ -1694,8 +2194,8 @@ extern "C" void kernel_resume_after_syscall_test(int exit_code) {
 
     // Update Desktop Window to show protocol stack status
     if (win_settings) {
-        wm_draw_rect_surface(&win_settings->surface, 20, 282, 420, 20, 0xFF222222);
-        wm_draw_string_surface(&win_settings->surface, 24, 284, "Net: 10.0.2.15/24 (GW: 10.0.2.2) | ARP/IPv4/ICMP/TCP: OK", 0xFF3FB950);
+        g_settings_net_status = "Net: 10.0.2.15/24 (GW: 10.0.2.2) | ARP/IP/TCP: OK";
+        redraw_settings_window(win_settings);
         wm_render();
     }
 
@@ -1795,8 +2295,8 @@ extern "C" void kernel_resume_after_syscall_test(int exit_code) {
 
     // Update Desktop Window to show Faz 2 Complete!
     if (win_settings) {
-        wm_fill_rect_surface(&win_settings->surface, 20, 282, 420, 20, 0xFF141414);
-        wm_draw_string_surface(&win_settings->surface, 24, 284, "Net: Socket API & Userspace Net Active | Faz 2 Complete!", 0xFF3FB950);
+        g_settings_net_status = "Net: Socket API & Userspace Active (Faz 2 OK)";
+        redraw_settings_window(win_settings);
         wm_focus_window(win_term);
         wm_render();
     }
@@ -1811,21 +2311,31 @@ extern "C" void kernel_resume_after_syscall_test(int exit_code) {
     // Interactive loop
     for (;;) {
         net_poll(); // Continuously drain incoming network packets
-        if (keyboard_has_key()) {
+        while (keyboard_has_key()) {
             char c = 0;
             keyboard_read(&c, 1);
-            if (c == 'q' || c == 27) {
-                kprintf("\n[ACPI] Shutdown command received ('%c'). Powering off...\n", c);
+            if (c == 27) {
+                kprintf("\n[ACPI] Shutdown command received (ESC). Powering off...\n");
                 acpi_shutdown();
-            } else if (c == 'm' || c == 'M') {
-                // Hotkey 'm' toggles desktop layout between Windows 10 and macOS
-                const ThemeConfig &cur_theme = wm_get_theme();
-                if (cur_theme.layout == DesktopLayout::WINDOWS_10) {
-                    wm_set_theme(themes::MACOS_DARK);
-                } else {
-                    wm_set_theme(themes::WINDOWS_10_DARK);
+            } else if (!wm_handle_key(c)) {
+                if (c == 'q' || c == 'Q') {
+                    kprintf("\n[ACPI] Shutdown command received ('%c'). Powering off...\n", c);
+                    acpi_shutdown();
+                } else if (c == 'm' || c == 'M') {
+                    // Hotkey 'm' cycles themes when no interactive text window consumes keys
+                    const ThemeConfig &cur_theme = wm_get_theme();
+                    if (cur_theme.layout == DesktopLayout::MACOS_DOCK) {
+                        g_settings_pkg_status = "Theme: Cyberpunk Gold (Hot-Switched)";
+                        wm_set_theme(themes::CYBERPUNK_GOLD);
+                    } else if (strcmp(cur_theme.name, "Cyberpunk Gold") == 0) {
+                        g_settings_pkg_status = "Theme: Windows 10 Dark (Classic Layout)";
+                        wm_set_theme(themes::WINDOWS_10_DARK);
+                    } else {
+                        g_settings_pkg_status = "Theme: macOS Monterey Dark (Dock Layout)";
+                        wm_set_theme(themes::MACOS_DARK);
+                    }
+                    wm_render();
                 }
-                wm_render();
             }
         }
         wm_update(mouse_get_state());

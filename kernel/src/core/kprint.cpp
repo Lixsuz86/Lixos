@@ -1,18 +1,19 @@
 #include "kprint.h"
 #include "serial.h"
 #include "fb.h"
+#include "compositor.h"
 
 namespace {
     void console_putc(char c) {
         serial_putc(c);
-        if (fb_is_available()) {
+        if (fb_is_available() && !compositor_is_available()) {
             fb_console_putc(c);
         }
     }
 
     void console_puts(const char *str) {
         serial_puts(str);
-        if (fb_is_available()) {
+        if (fb_is_available() && !compositor_is_available()) {
             fb_console_puts(str);
         }
     }

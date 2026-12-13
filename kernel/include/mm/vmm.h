@@ -33,6 +33,9 @@ void vmm_unmap_page(uint64_t pml4_phys, uint64_t virt_addr);
 // Map a contiguous range of 4KB pages
 void vmm_map_range(uint64_t pml4_phys, uint64_t virt_start, uint64_t phys_start, uint64_t size, uint64_t flags);
 
+// Translate a virtual address to its mapped physical address in the given PML4 (returns 0 if unmapped)
+uint64_t vmm_virt_to_phys(uint64_t pml4_phys, uint64_t virt_addr);
+
 // Switch active hardware CR3 page table
 void vmm_switch_pml4(uint64_t pml4_phys);
 

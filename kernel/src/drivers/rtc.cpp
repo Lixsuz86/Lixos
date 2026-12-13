@@ -76,8 +76,15 @@ rtc_time rtc_read_time(void) {
     }
 
     // Convert 12-hour clock to 24-hour clock if necessary
-    if (hour_12 && (hour & 0x80)) {
-        hour = ((hour & 0x7F) + 12) % 24;
+    if (hour_12) {
+        bool pm = (hour & 0x80) != 0;
+        uint8_t h = hour & 0x7F;
+        if (pm && h < 12) {
+            h += 12;
+        } else if (!pm && h == 12) {
+            h = 0;
+        }
+        hour = h;
     }
 
     uint16_t full_year;

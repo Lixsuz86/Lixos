@@ -9,6 +9,7 @@
 namespace {
     uint32_t *g_hw_buffer = nullptr;
     uint32_t *g_backbuffer = nullptr;
+    uint32_t *g_scene_buffer = nullptr;
     uint32_t  g_width = 0;
     uint32_t  g_height = 0;
     uint32_t  g_pitch = 0; // bytes per line
@@ -68,6 +69,12 @@ void compositor_init(void) {
     g_backbuffer = reinterpret_cast<uint32_t *>(phys + vmm_get_hhdm_offset());
     memset(g_backbuffer, 0, total_bytes);
 
+    uint64_t scene_phys = pmm_alloc_pages(page_count);
+    if (scene_phys) {
+        g_scene_buffer = reinterpret_cast<uint32_t *>(scene_phys + vmm_get_hhdm_offset());
+        memset(g_scene_buffer, 0, total_bytes);
+    }
+
     compositor_damage_all();
     kprintf("[ OK ] Compositor Initialized: %ux%u (Pitch %u bytes, Double Buffering Active)\n",
             g_width, g_height, g_pitch);
@@ -116,6 +123,39 @@ void compositor_present(void) {
     g_has_damage = false;
 }
 
+void compositor_save_scene(void) {
+    if (!g_backbuffer || !g_scene_buffer) return;
+    size_t total_bytes = static_cast<size_t>(g_height) * g_pitch;
+    memcpy(g_scene_buffer, g_backbuffer, total_bytes);
+}
+
+void compositor_restore_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!g_backbuffer || !g_scene_buffer || w <= 0 || h <= 0) return;
+
+    int32_t x1 = (x < 0) ? 0 : x;
+    int32_t y1 = (y < 0) ? 0 : y;
+    int32_t x2 = (x + w > static_cast<int32_t>(g_width)) ? static_cast<int32_t>(g_width) : x + w;
+    int32_t y2 = (y + h > static_cast<int32_t>(g_height)) ? static_cast<int32_t>(g_height) : y + h;
+    if (x1 >= x2 || y1 >= y2) return;
+
+    uint32_t pixels_per_pitch = g_pitch / 4;
+    size_t row_bytes = static_cast<size_t>(x2 - x1) * sizeof(uint32_t);
+    for (int32_t py = y1; py < y2; ++py) {
+        uint32_t *dst = g_backbuffer + (py * pixels_per_pitch) + x1;
+        const uint32_t *src = g_scene_buffer + (py * pixels_per_pitch) + x1;
+        memcpy(dst, src, row_bytes);
+    }
+    expand_damage(x1, y1, x2 - 1, y2 - 1);
+}
+
+void compositor_draw_pixel(int32_t x, int32_t y, uint32_t color) {
+    if (!g_backbuffer) return;
+    if (x < 0 || y < 0 || x >= static_cast<int32_t>(g_width) || y >= static_cast<int32_t>(g_height)) {
+        return;
+    }
+    g_backbuffer[y * (g_pitch / 4) + x] = color;
+}
+
 void compositor_fill_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t c) {
     if (!g_backbuffer || w <= 0 || h <= 0) return;
 
@@ -130,11 +170,23 @@ void compositor_fill_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t c
     uint8_t alpha = color::get_a(c);
 
     if (alpha == 255) {
-        // Fully opaque fast fill
+        // Fully opaque fast fill (64-bit paired writes where aligned)
+        uint64_t cc = (static_cast<uint64_t>(c) << 32) | c;
+        int32_t width = x2 - x1;
         for (int32_t py = y1; py < y2; ++py) {
-            uint32_t *row = g_backbuffer + (py * pixels_per_pitch);
-            for (int32_t px = x1; px < x2; ++px) {
-                row[px] = c;
+            uint32_t *row = g_backbuffer + (py * pixels_per_pitch) + x1;
+            int32_t count = width;
+            if (count > 0 && (reinterpret_cast<uintptr_t>(row) & 7)) {
+                *row++ = c;
+                --count;
+            }
+            uint64_t *row64 = reinterpret_cast<uint64_t *>(row);
+            while (count >= 2) {
+                *row64++ = cc;
+                count -= 2;
+            }
+            if (count > 0) {
+                *reinterpret_cast<uint32_t *>(row64) = c;
             }
         }
     } else if (alpha > 0) {
@@ -191,7 +243,12 @@ void compositor_draw_surface(const Surface *surf, int32_t dest_x, int32_t dest_y
         for (int32_t dx = draw_x1; dx < draw_x2; ++dx) {
             int32_t sx = dx - dest_x;
             uint32_t pixel = src_row[sx];
-            dst_row[dx] = color::blend(dst_row[dx], pixel);
+            uint32_t a = pixel >> 24;
+            if (a == 255) {
+                dst_row[dx] = pixel;
+            } else if (a > 0) {
+                dst_row[dx] = color::blend(dst_row[dx], pixel);
+            }
         }
     }
 

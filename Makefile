@@ -4,6 +4,9 @@ XORRISO := C:/msys64/usr/bin/xorriso.exe
 QEMU := C:/msys64/mingw64/bin/qemu-system-x86_64.exe
 LIMINE_BIN := boot/limine.exe
 
+MODULES := core arch mm proc fs crypto drivers net gui
+INC_FLAGS := -Ikernel/include $(foreach m,$(MODULES),-Ikernel/include/$(m))
+
 CXXFLAGS := --target=x86_64-elf \
             -std=c++20 \
             -ffreestanding \
@@ -20,7 +23,7 @@ CXXFLAGS := --target=x86_64-elf \
             -Wall \
             -Wextra \
             -O2 \
-            -Ikernel/include
+            $(INC_FLAGS)
 
 LDFLAGS := -T linker.ld \
            -nostdlib \
@@ -32,8 +35,8 @@ ISO_DIR := $(BUILD_DIR)/iso_root
 KERNEL_ELF := $(BUILD_DIR)/kernel.elf
 ISO := $(BUILD_DIR)/lixos.iso
 
-SRCS_CPP := $(wildcard kernel/src/*.cpp)
-SRCS_ASM := $(wildcard kernel/src/*.S)
+SRCS_CPP := $(foreach m,$(MODULES),$(wildcard kernel/src/$(m)/*.cpp))
+SRCS_ASM := $(foreach m,$(MODULES),$(wildcard kernel/src/$(m)/*.S))
 
 OBJS := $(patsubst kernel/src/%.cpp, $(BUILD_DIR)/%.o, $(SRCS_CPP)) \
         $(patsubst kernel/src/%.S, $(BUILD_DIR)/%_asm.o, $(SRCS_ASM))
@@ -62,11 +65,11 @@ $(KERNEL_ELF): $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $(KERNEL_ELF)
 
 $(BUILD_DIR)/%.o: kernel/src/%.cpp
-	@$(call MKDIR,$(BUILD_DIR))
+	@$(call MKDIR,$(@D))
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%_asm.o: kernel/src/%.S
-	@$(call MKDIR,$(BUILD_DIR))
+	@$(call MKDIR,$(@D))
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 iso: $(ISO)

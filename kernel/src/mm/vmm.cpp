@@ -85,15 +85,63 @@ void vmm_unmap_page(uint64_t pml4_phys, uint64_t virt_addr) {
 void vmm_map_range(uint64_t pml4_phys, uint64_t virt_start, uint64_t phys_start, uint64_t size, uint64_t flags) {
     if (size == 0) return;
 
-    uint64_t virt_base = virt_start & ~0xFFFULL;
-    uint64_t phys_base = phys_start & ~0xFFFULL;
-    uint64_t offset = virt_start - virt_base;
-    uint64_t total_size = size + offset;
-    uint64_t pages = (total_size + PAGE_SIZE - 1) / PAGE_SIZE;
-
-    for (uint64_t i = 0; i < pages; ++i) {
-        vmm_map_page(pml4_phys, virt_base + (i * PAGE_SIZE), phys_base + (i * PAGE_SIZE), flags);
+    uint64_t virt_off = virt_start & 0xFFFULL;
+    uint64_t phys_off = phys_start & 0xFFFULL;
+    if (virt_off != phys_off) {
+        kprintf("[VMM] Error: vmm_map_range offset mismatch (virt=0x%p, phys=0x%p)\n",
+                reinterpret_cast<void *>(virt_start), reinterpret_cast<void *>(phys_start));
+        return;
     }
+
+    uint64_t virt_page = virt_start & ~0xFFFULL;
+    uint64_t phys_page = phys_start & ~0xFFFULL;
+    uint64_t remaining = size;
+    uint64_t first_chunk = PAGE_SIZE - virt_off;
+
+    vmm_map_page(pml4_phys, virt_page, phys_page, flags);
+    if (remaining <= first_chunk) {
+        return;
+    }
+
+    remaining -= first_chunk;
+    virt_page += PAGE_SIZE;
+    phys_page += PAGE_SIZE;
+
+    while (remaining > 0) {
+        vmm_map_page(pml4_phys, virt_page, phys_page, flags);
+        uint64_t step = (remaining >= PAGE_SIZE) ? PAGE_SIZE : remaining;
+        remaining -= step;
+        virt_page += PAGE_SIZE;
+        phys_page += PAGE_SIZE;
+    }
+}
+
+uint64_t vmm_virt_to_phys(uint64_t pml4_phys, uint64_t virt_addr) {
+    if (!pml4_phys) return 0;
+
+    uint64_t *pml4 = reinterpret_cast<uint64_t *>(pml4_phys + g_hhdm_offset);
+    size_t pml4_idx = (virt_addr >> 39) & 0x1FF;
+    size_t pdpt_idx = (virt_addr >> 30) & 0x1FF;
+    size_t pd_idx   = (virt_addr >> 21) & 0x1FF;
+    size_t pt_idx   = (virt_addr >> 12) & 0x1FF;
+
+    if (!(pml4[pml4_idx] & vmm_flags::PRESENT)) return 0;
+    uint64_t *pdpt = reinterpret_cast<uint64_t *>((pml4[pml4_idx] & ENTRY_ADDR_MASK) + g_hhdm_offset);
+
+    if (!(pdpt[pdpt_idx] & vmm_flags::PRESENT)) return 0;
+    if (pdpt[pdpt_idx] & vmm_flags::HUGE_PAGE) {
+        return (pdpt[pdpt_idx] & 0x000FFFFFC0000000ULL) | (virt_addr & 0x3FFFFFFFULL);
+    }
+    uint64_t *pd = reinterpret_cast<uint64_t *>((pdpt[pdpt_idx] & ENTRY_ADDR_MASK) + g_hhdm_offset);
+
+    if (!(pd[pd_idx] & vmm_flags::PRESENT)) return 0;
+    if (pd[pd_idx] & vmm_flags::HUGE_PAGE) {
+        return (pd[pd_idx] & 0x000FFFFFFFE00000ULL) | (virt_addr & 0x1FFFFFULL);
+    }
+    uint64_t *pt = reinterpret_cast<uint64_t *>((pd[pd_idx] & ENTRY_ADDR_MASK) + g_hhdm_offset);
+
+    if (!(pt[pt_idx] & vmm_flags::PRESENT)) return 0;
+    return (pt[pt_idx] & ENTRY_ADDR_MASK) | (virt_addr & 0xFFFULL);
 }
 
 void vmm_switch_pml4(uint64_t pml4_phys) {
@@ -161,7 +209,7 @@ void vmm_destroy_address_space(uint64_t pml4_phys) {
 
                 if (pd[pd_idx] & vmm_flags::HUGE_PAGE) {
                     uint64_t huge_phys = pd[pd_idx] & ENTRY_ADDR_MASK;
-                    pmm_free_page(huge_phys);
+                    pmm_free_pages(huge_phys, 512);
                 } else {
                     uint64_t pt_phys = pd[pd_idx] & ENTRY_ADDR_MASK;
                     uint64_t *pt = reinterpret_cast<uint64_t *>(pt_phys + g_hhdm_offset);

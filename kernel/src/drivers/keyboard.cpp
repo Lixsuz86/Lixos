@@ -61,9 +61,6 @@ namespace {
                             g_key_buffer[g_buf_head] = c;
                             g_buf_head = next_head;
                         }
-
-                        // Print key directly to screen & serial console
-                        kprintf("%c", c);
                     }
                 }
             }

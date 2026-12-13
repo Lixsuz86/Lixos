@@ -60,8 +60,11 @@ uint32_t* compositor_get_backbuffer(void);
 void compositor_damage(int32_t x, int32_t y, int32_t w, int32_t h);
 void compositor_damage_all(void);
 void compositor_present(void);
+void compositor_save_scene(void);
+void compositor_restore_rect(int32_t x, int32_t y, int32_t w, int32_t h);
 
 // Drawing primitives into backbuffer
+void compositor_draw_pixel(int32_t x, int32_t y, uint32_t color);
 void compositor_fill_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color);
 void compositor_draw_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color);
 void compositor_draw_surface(const Surface *surf, int32_t dest_x, int32_t dest_y, const Rect *clip = nullptr);
