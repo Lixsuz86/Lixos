@@ -796,6 +796,41 @@ static void settings_on_click(Window *win, int32_t rx, int32_t ry) {
     }
 }
 
+static bool g_term_history_inited = false;
+
+static Window* launch_builtin_app(BuiltinApp app) {
+    if (app == BuiltinApp::TERMINAL) {
+        if (!g_term_history_inited) {
+            term_init_history();
+            g_term_history_inited = true;
+        }
+        Window *w = wm_create_window("LixOS Terminal (Ring 3)", 112, 48, 480, 300);
+        if (w) {
+            w->on_redraw = redraw_terminal_window;
+            w->on_key    = terminal_on_key;
+            redraw_terminal_window(w);
+        }
+        return w;
+    } else if (app == BuiltinApp::SETTINGS) {
+        Window *w = wm_create_window("LixOS System Settings", 614, 48, 480, 380);
+        if (w) {
+            w->on_redraw = redraw_settings_window;
+            w->on_click  = settings_on_click;
+            redraw_settings_window(w);
+        }
+        return w;
+    } else {
+        files_refresh();
+        Window *w = wm_create_window("LixOS Files", 112, 386, 480, 260);
+        if (w) {
+            w->on_redraw = redraw_files_window;
+            w->on_click  = files_on_click;
+            redraw_files_window(w);
+        }
+        return w;
+    }
+}
+
 // Kernel Entry Point
 extern "C" void _start(void) {
     // 1. Early serial port initialization
@@ -2025,22 +2060,11 @@ extern "C" void kernel_resume_after_syscall_test(int exit_code) {
 
     // 2. Initialize Window Manager with Windows 10 Default Theme
     wm_init(themes::WINDOWS_10_DARK);
+    wm_register_app_launcher(launch_builtin_app);
 
     // 3. Create Sample Windows: Terminal & System Settings
-    Window *win_term = wm_create_window("LixOS Terminal (Ring 3)", 112, 48, 480, 300);
-    if (win_term) {
-        term_init_history();
-        win_term->on_redraw = redraw_terminal_window;
-        win_term->on_key    = terminal_on_key;
-        redraw_terminal_window(win_term);
-    }
-
-    Window *win_settings = wm_create_window("LixOS System Settings", 614, 48, 480, 380);
-    if (win_settings) {
-        win_settings->on_redraw = redraw_settings_window;
-        win_settings->on_click  = settings_on_click;
-        redraw_settings_window(win_settings);
-    }
+    Window *win_term = launch_builtin_app(BuiltinApp::TERMINAL);
+    Window *win_settings = launch_builtin_app(BuiltinApp::SETTINGS);
 
     // 4. Focus terminal window and render initial Windows 10 desktop layout
     wm_focus_window(win_term);
@@ -2923,16 +2947,55 @@ extern "C" void kernel_resume_after_syscall_test(int exit_code) {
         kprintf("[ OK ] 15.3 Personalization Snapshot Rollback & Default Reset Verified.\n");
     }
 
-    // 15.4 LixOS Files (VFS/ext2 Explorer) + Desktop Shortcuts + Toast Notification
+    // 15.4 LixOS Files (VFS/ext2 Explorer) + Desktop Shortcuts + Dock + Toast
     files_refresh();
     if (g_files_count < 4) {
         panic("Milestone 15.4 Failed: LixOS Files failed to list root VFS entries!");
     }
-    Window *win_files = wm_create_window("LixOS Files", 112, 386, 480, 260);
-    if (win_files) {
-        win_files->on_redraw = redraw_files_window;
-        win_files->on_click  = files_on_click;
-        redraw_files_window(win_files);
+    Window *win_files = launch_builtin_app(BuiltinApp::FILES);
+
+    // Click Verification: Closed window relaunch via Desktop Shortcut & macOS Dock (and safe Dock item 4/5)
+    {
+        auto sim_click = [](int32_t cx, int32_t cy) {
+            MouseState m_up{ cx, cy, false, false, false };
+            MouseState m_dn{ cx, cy, true, false, false };
+            wm_update(m_up);
+            wm_update(m_dn);
+            wm_update(m_up);
+        };
+
+        // 1) Close LixOS Files and relaunch via Windows 10 Desktop Shortcut ("Files" at 18, 36)
+        wm_destroy_window(win_files);
+        if (wm_find_window_by_prefix("LixOS Files") != nullptr) {
+            panic("Click Test Failed: Files window did not close!");
+        }
+        sim_click(48, 68);
+        win_files = wm_find_window_by_prefix("LixOS Files");
+        if (!win_files) {
+            panic("Click Test Failed: Desktop shortcut failed to relaunch LixOS Files!");
+        }
+
+        // 2) Switch to macOS Dock layout, close Terminal, relaunch via Dock icon 1 & test Dock 3/4 safely
+        wm_set_theme(themes::MACOS_DARK);
+        wm_destroy_window(win_term);
+        int32_t sw_i = static_cast<int32_t>(compositor_get_width());
+        int32_t sh_i = static_cast<int32_t>(compositor_get_height());
+        int32_t dock_x = (sw_i - 340) / 2;
+        int32_t dock_y = sh_i - 58 - 12;
+
+        // Dock icon 1 (Terminal)
+        sim_click(dock_x + 16 + 64 + 20, dock_y + 24);
+        win_term = wm_find_window_by_prefix("LixOS Terminal");
+        if (!win_term) {
+            panic("Click Test Failed: macOS Dock failed to relaunch Terminal!");
+        }
+
+        // Dock icon 4 (Theme switcher, must NOT shutdown system!)
+        sim_click(dock_x + 16 + (4 * 64) + 20, dock_y + 24);
+        // Restore default Windows 10 Dark cleanly for interactive start
+        wm_set_theme(themes::WINDOWS_10_DARK);
+        win_settings = wm_find_window_by_prefix("LixOS System Settings");
+        kprintf("[ OK ] Click Routing Verified: Desktop Shortcuts, macOS Dock Relaunch & Safe Dock Icons.\n");
     }
 
     if (win_settings) redraw_settings_window(win_settings);

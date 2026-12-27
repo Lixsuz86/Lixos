@@ -32,6 +32,7 @@ namespace {
     uint64_t g_toast_expire_tick = 0;
     char     g_toast_title[32] = {0};
     char     g_toast_msg[64] = {0};
+    AppLauncherFn g_app_launcher = nullptr;
 
     rtc_time g_cached_time = { 2026, 1, 1, 0, 0, 0 };
     uint64_t g_last_rtc_tick = 0;
@@ -235,16 +236,12 @@ namespace {
 
     bool handle_desktop_shortcut_click(int32_t cx, int32_t cy) {
         int32_t top_y = (g_theme.layout == DesktopLayout::MACOS_DOCK) ? 46 : 36;
-        const char *prefixes[3] = { "LixOS Files", "LixOS Terminal", "LixOS System Settings" };
         for (int i = 0; i < 3; ++i) {
             int32_t ix = 18;
             int32_t iy = top_y + i * 86;
             if (cx >= ix && cx < ix + 68 && cy >= iy && cy < iy + 72) {
-                Window *w = find_window_by_prefix(prefixes[i]);
-                if (w) {
-                    wm_restore_window(w);
-                    return true;
-                }
+                Window *w = wm_open_builtin_app(static_cast<BuiltinApp>(i));
+                return (w != nullptr);
             }
         }
         return false;
@@ -294,6 +291,30 @@ void wm_init(const ThemeConfig &theme) {
     kprintf("[ OK ] Window Manager Initialized (Layout: %s, Theme: '%s')\n",
             (g_theme.layout == DesktopLayout::WINDOWS_10) ? "Windows 10 Classic" : "macOS-esque GNOME Dock",
             g_theme.name);
+}
+
+void wm_register_app_launcher(AppLauncherFn fn) {
+    g_app_launcher = fn;
+}
+
+Window* wm_open_builtin_app(BuiltinApp app) {
+    const char *prefix = "LixOS Files";
+    if (app == BuiltinApp::TERMINAL) prefix = "LixOS Terminal";
+    else if (app == BuiltinApp::SETTINGS) prefix = "LixOS System Settings";
+
+    Window *w = find_window_by_prefix(prefix);
+    if (w) {
+        wm_restore_window(w);
+        return w;
+    }
+    if (g_app_launcher) {
+        w = g_app_launcher(app);
+        if (w) {
+            wm_focus_window(w);
+            return w;
+        }
+    }
+    return nullptr;
 }
 
 void wm_mark_dirty(void) {
@@ -738,7 +759,7 @@ static void render_macos_gnome_layout(int32_t sw, int32_t sh) {
     compositor_fill_rounded_rect(dock_x, dock_y, dock_w, dock_h, 12, 0xCC1E293B);
     compositor_draw_rounded_rect(dock_x, dock_y, dock_w, dock_h, 12, 0xFF64748B);
 
-    IconId dock_icons[] = { IconId::FOLDER, IconId::TERMINAL, IconId::SETTINGS, IconId::LOGO, IconId::POWER };
+    IconId dock_icons[] = { IconId::FOLDER, IconId::TERMINAL, IconId::SETTINGS, IconId::MAXIMIZE, IconId::LOGO };
     uint32_t dock_colors[] = { 0xFF0284C7, 0xFF10B981, 0xFFF59E0B, 0xFF6366F1, 0xFFEC4899 };
 
     for (int i = 0; i < 5; ++i) {
@@ -868,14 +889,11 @@ static bool handle_start_menu_click(int32_t mx_click, int32_t my_click, int32_t 
             g_start_menu_open = false;
             g_scene_dirty = true;
             if (i == 0) {
-                Window *f = find_window_by_prefix("LixOS Files");
-                if (f) wm_restore_window(f);
+                wm_open_builtin_app(BuiltinApp::FILES);
             } else if (i == 1) {
-                Window *t = find_window_by_prefix("LixOS Terminal");
-                if (t) wm_restore_window(t);
+                wm_open_builtin_app(BuiltinApp::TERMINAL);
             } else if (i == 2) {
-                Window *s = find_window_by_prefix("LixOS System Settings");
-                if (s) wm_restore_window(s);
+                wm_open_builtin_app(BuiltinApp::SETTINGS);
             } else if (i == 3) {
                 wm_apply_theme_with_snapshot(themes::WINDOWS_10_DARK);
             } else if (i == 4) {
@@ -925,12 +943,28 @@ static bool handle_shell_chrome_click(int32_t cx, int32_t cy, int32_t sw, int32_
         }
         return true;
     } else {
-        // macOS top bar "LixOS" button
+        // macOS top bar items: LixOS, File, Edit, View, Window, Help
         if (cy < 28) {
-            if (cx >= 0 && cx < 64) {
+            if (cx >= 0 && cx < 76) {
                 g_start_menu_open = !g_start_menu_open;
                 g_scene_dirty = true;
                 compositor_damage_all();
+            } else if (cx >= 76 && cx < 122) {
+                g_start_menu_open = false;
+                wm_open_builtin_app(BuiltinApp::FILES);
+            } else if (cx >= 122 && cx < 168) {
+                g_start_menu_open = false;
+                wm_open_builtin_app(BuiltinApp::SETTINGS);
+            } else if (cx >= 168 && cx < 214) {
+                g_start_menu_open = false;
+                wm_apply_theme_with_snapshot(themes::CYBERPUNK_GOLD);
+                wm_show_toast("Theme Switched", "Cyberpunk Gold activated.");
+            } else if (cx >= 214 && cx < 276) {
+                g_start_menu_open = false;
+                wm_open_builtin_app(BuiltinApp::TERMINAL);
+            } else if (cx >= 276 && cx < 330) {
+                g_start_menu_open = false;
+                wm_show_toast("LixOS Help", "Use Dock or left icons to open apps.");
             }
             return true;
         }
@@ -941,22 +975,31 @@ static bool handle_shell_chrome_click(int32_t cx, int32_t cy, int32_t sw, int32_
         int32_t dock_x = (sw - dock_w) / 2;
         int32_t dock_y = sh - dock_h - 12;
         if (cx >= dock_x && cx < dock_x + dock_w && cy >= dock_y && cy < dock_y + dock_h) {
-            g_start_menu_open = false;
             for (int i = 0; i < 5; ++i) {
                 int32_t icon_x = dock_x + 16 + (i * 64);
                 int32_t icon_y = dock_y + 8;
                 if (cx >= icon_x && cx < icon_x + 42 && cy >= icon_y && cy < icon_y + 42) {
                     if (i == 0) {
-                        Window *f = find_window_by_prefix("LixOS Files");
-                        if (f) wm_restore_window(f);
+                        g_start_menu_open = false;
+                        wm_open_builtin_app(BuiltinApp::FILES);
                     } else if (i == 1) {
-                        Window *t = find_window_by_prefix("LixOS Terminal");
-                        if (t) wm_restore_window(t);
+                        g_start_menu_open = false;
+                        wm_open_builtin_app(BuiltinApp::TERMINAL);
                     } else if (i == 2) {
-                        Window *s = find_window_by_prefix("LixOS System Settings");
-                        if (s) wm_restore_window(s);
+                        g_start_menu_open = false;
+                        wm_open_builtin_app(BuiltinApp::SETTINGS);
+                    } else if (i == 3) {
+                        g_start_menu_open = !g_start_menu_open;
+                        compositor_damage_all();
                     } else if (i == 4) {
-                        acpi_shutdown();
+                        g_start_menu_open = false;
+                        const ThemeConfig &cur = wm_get_theme();
+                        if (cur.layout == DesktopLayout::MACOS_DOCK) {
+                            wm_apply_theme_with_snapshot(themes::CYBERPUNK_GOLD);
+                        } else {
+                            wm_apply_theme_with_snapshot(themes::MACOS_DARK);
+                        }
+                        wm_show_toast("Theme Switched", wm_get_theme().name);
                     }
                     break;
                 }

@@ -71,7 +71,17 @@ struct Window {
     GuiEvent events[MAX_WIN_EVENTS];
 };
 
+enum class BuiltinApp : uint8_t {
+    FILES = 0,
+    TERMINAL = 1,
+    SETTINGS = 2
+};
+
+using AppLauncherFn = Window* (*)(BuiltinApp app);
+
 void wm_init(const ThemeConfig &theme = themes::WINDOWS_10_DARK);
+void wm_register_app_launcher(AppLauncherFn fn);
+Window* wm_open_builtin_app(BuiltinApp app);
 Window* wm_create_window(const char *title, int32_t x, int32_t y, int32_t w, int32_t h);
 Window* wm_get_window_by_id(uint32_t id);
 void wm_destroy_window(Window *win);
