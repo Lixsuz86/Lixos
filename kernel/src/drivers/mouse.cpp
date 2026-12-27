@@ -6,6 +6,7 @@
 #include "compositor.h"
 #include "kprint.h"
 #include "irq_lock.h"
+#include "string.h"
 
 namespace {
     constexpr uint16_t PS2_DATA_PORT   = 0x60;
@@ -14,6 +15,7 @@ namespace {
 
     MouseState g_state = { 400, 300, false, false, false };
 
+    bool g_mouse_initialized = false;
     uint8_t g_mouse_cycle = 0;
     uint8_t g_mouse_bytes[3] = { 0, 0, 0 };
 
@@ -93,6 +95,13 @@ namespace {
 
     // Modern 12x18 Arrow Cursor Bitmap
     // '.' = Transparent, 'B' = Black Border, 'W' = White Fill
+    constexpr uint32_t MAX_CUSTOM_CURSOR_W = 24;
+    constexpr uint32_t MAX_CUSTOM_CURSOR_H = 24;
+    uint32_t g_custom_cursor[MAX_CUSTOM_CURSOR_W * MAX_CUSTOM_CURSOR_H];
+    uint32_t g_custom_cursor_w = 0;
+    uint32_t g_custom_cursor_h = 0;
+    bool     g_has_custom_cursor = false;
+
     const char *cursor_bitmap[18] = {
         "B...........",
         "BB..........",
@@ -113,9 +122,49 @@ namespace {
         "...B........",
         "............"
     };
+
+    bool mouse_drv_init(void) {
+        if (!g_mouse_initialized) {
+            mouse_init();
+        }
+        return g_mouse_initialized;
+    }
+
+    size_t mouse_drv_read(void *buffer, size_t count) {
+        if (!buffer || count < sizeof(MouseState)) return 0;
+        MouseState st = mouse_get_state();
+        memcpy(buffer, &st, sizeof(MouseState));
+        return sizeof(MouseState);
+    }
+
+    int mouse_drv_ioctl(uint32_t cmd, void *arg) {
+        if (cmd == driver_ioctl_cmd::GET_STATUS && arg) {
+            *static_cast<uint32_t *>(arg) = g_mouse_initialized ? 1 : 0;
+            return 0;
+        }
+        if (cmd == driver_ioctl_cmd::MOUSE_GET_POS && arg) {
+            MouseState st = mouse_get_state();
+            int32_t *pos = static_cast<int32_t *>(arg);
+            pos[0] = st.x;
+            pos[1] = st.y;
+            return 0;
+        }
+        return -1;
+    }
+
+    const driver g_mouse_drv_instance = {
+        "PS/2 Auxiliary Mouse Driver",
+        driver_type::MOUSE,
+        mouse_drv_init,
+        mouse_drv_read,
+        nullptr,
+        mouse_drv_ioctl,
+        nullptr
+    };
 }
 
 void mouse_init(void) {
+    if (g_mouse_initialized) return;
     // 1. Enable auxiliary mouse port on PS/2 controller
     mouse_wait_write();
     outb(PS2_STATUS_PORT, 0xA8);
@@ -151,6 +200,7 @@ void mouse_init(void) {
     g_state.x = (sw > 0) ? sw / 2 : 400;
     g_state.y = (sh > 0) ? sh / 2 : 300;
 
+    g_mouse_initialized = true;
     kprintf("[ OK ] PS/2 Mouse Driver Initialized: IRQ 12 -> Vector 0x%02x, Pos (%d, %d)\n",
             MOUSE_IRQ_VECTOR, g_state.x, g_state.y);
 }
@@ -166,7 +216,46 @@ void mouse_set_position(int32_t x, int32_t y) {
     g_state.y = y;
 }
 
+bool mouse_set_custom_cursor(const uint32_t *argb_pixels, uint32_t w, uint32_t h) {
+    if (!argb_pixels || w == 0 || h == 0 ||
+        w > MAX_CUSTOM_CURSOR_W || h > MAX_CUSTOM_CURSOR_H) {
+        return false;
+    }
+    InterruptLock lock;
+    memcpy(g_custom_cursor, argb_pixels, static_cast<size_t>(w) * h * sizeof(uint32_t));
+    g_custom_cursor_w = w;
+    g_custom_cursor_h = h;
+    g_has_custom_cursor = true;
+    return true;
+}
+
+void mouse_reset_cursor(void) {
+    InterruptLock lock;
+    g_has_custom_cursor = false;
+    g_custom_cursor_w = 0;
+    g_custom_cursor_h = 0;
+}
+
+bool mouse_has_custom_cursor(void) {
+    return g_has_custom_cursor;
+}
+
 void mouse_draw_cursor(int32_t x, int32_t y) {
+    if (g_has_custom_cursor && g_custom_cursor_w > 0 && g_custom_cursor_h > 0) {
+        for (uint32_t row = 0; row < g_custom_cursor_h; ++row) {
+            for (uint32_t col = 0; col < g_custom_cursor_w; ++col) {
+                uint32_t px = g_custom_cursor[row * g_custom_cursor_w + col];
+                if ((px >> 24) > 0) {
+                    compositor_draw_pixel(x + static_cast<int32_t>(col),
+                                          y + static_cast<int32_t>(row), px);
+                }
+            }
+        }
+        compositor_damage(x, y, static_cast<int32_t>(g_custom_cursor_w),
+                          static_cast<int32_t>(g_custom_cursor_h));
+        return;
+    }
+
     constexpr uint32_t COLOR_BORDER = 0xFF000000;
     constexpr uint32_t COLOR_FILL   = 0xFFFFFFFF;
 
@@ -181,4 +270,8 @@ void mouse_draw_cursor(int32_t x, int32_t y) {
         }
     }
     compositor_damage(x, y, 12, 18);
+}
+
+const driver *mouse_get_driver(void) {
+    return &g_mouse_drv_instance;
 }

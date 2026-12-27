@@ -101,12 +101,50 @@ namespace {
         return (res == 0) ? count : 0;
     }
 
+    int driver_e1000_ioctl(uint32_t cmd, void *arg) {
+        if (cmd == driver_ioctl_cmd::GET_STATUS && arg) {
+            *static_cast<uint32_t *>(arg) = g_available ? 1 : 0;
+            return 0;
+        }
+        if (cmd == driver_ioctl_cmd::NET_GET_MAC && arg) {
+            memcpy(arg, g_mac.bytes, 6);
+            return 0;
+        }
+        if (cmd == driver_ioctl_cmd::NET_GET_LINK && arg) {
+            *static_cast<bool *>(arg) = g_available && ((read32(REG_STATUS) & (1 << 1)) != 0);
+            return 0;
+        }
+        return -1;
+    }
+
     const driver g_e1000_driver = {
         "Intel e1000 Gigabit Ethernet",
         driver_type::NETWORK,
         driver_e1000_init,
         driver_e1000_read,
-        driver_e1000_write
+        driver_e1000_write,
+        driver_e1000_ioctl,
+        nullptr
+    };
+
+    bool e1000_pci_probe(const pci_device &dev) {
+        if (dev.device_id != E1000_DEV_82540EM &&
+            dev.device_id != E1000_DEV_82545EM &&
+            dev.device_id != E1000_DEV_82543GC) {
+            return false;
+        }
+        if (e1000_init()) {
+            driver_register(&g_e1000_driver);
+            return true;
+        }
+        return false;
+    }
+
+    const pci_driver_desc g_e1000_pci_driver = {
+        "Intel e1000 NIC",
+        E1000_VENDOR_INTEL, 0xFFFF,
+        0x02, 0x00, 0xFF,
+        e1000_pci_probe
     };
 }
 
@@ -340,4 +378,8 @@ int e1000_receive_packet(void *out_buffer, size_t max_len) {
 
 const driver *e1000_get_driver(void) {
     return &g_e1000_driver;
+}
+
+const pci_driver_desc *e1000_get_pci_driver(void) {
+    return &g_e1000_pci_driver;
 }

@@ -196,12 +196,41 @@ namespace {
         return disk_write_sectors(0, sectors, buffer) ? count : 0;
     }
 
+    int driver_ahci_ioctl(uint32_t cmd, void *arg) {
+        if (cmd == driver_ioctl_cmd::GET_STATUS && arg) {
+            *static_cast<uint32_t *>(arg) = disk_is_available() ? 1 : 0;
+            return 0;
+        }
+        if (cmd == driver_ioctl_cmd::STORAGE_BLK_SIZE && arg) {
+            *static_cast<uint32_t *>(arg) = SECTOR_SIZE;
+            return 0;
+        }
+        return -1;
+    }
+
     driver g_ahci_drv_instance = {
         "AHCI SATA Disk Driver",
         driver_type::STORAGE,
         driver_init_wrapper,
         driver_read_wrapper,
-        driver_write_wrapper
+        driver_write_wrapper,
+        driver_ahci_ioctl,
+        nullptr
+    };
+
+    bool ahci_pci_probe(const pci_device &dev) {
+        if (ahci_init(dev, vmm_get_hhdm_offset())) {
+            driver_register(&g_ahci_drv_instance);
+            return true;
+        }
+        return false;
+    }
+
+    const pci_driver_desc g_ahci_pci_driver = {
+        "AHCI SATA HBA",
+        0xFFFF, 0xFFFF,
+        0x01, 0x06, 0xFF,
+        ahci_pci_probe
     };
 }
 
@@ -403,4 +432,8 @@ bool disk_write_sectors(uint64_t lba, uint32_t count, const void *buffer) {
 
 const driver *ahci_get_driver(void) {
     return &g_ahci_drv_instance;
+}
+
+const pci_driver_desc *ahci_get_pci_driver(void) {
+    return &g_ahci_pci_driver;
 }

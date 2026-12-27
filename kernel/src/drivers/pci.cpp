@@ -7,8 +7,13 @@ namespace {
     constexpr uint16_t PCI_CONFIG_DATA    = 0xCFC;
 
     constexpr size_t MAX_PCI_DEVICES = 64;
+    constexpr size_t MAX_PCI_DRIVERS = 32;
     pci_device g_pci_devices[MAX_PCI_DEVICES];
     size_t g_pci_count = 0;
+
+    const pci_driver_desc *g_pci_drivers[MAX_PCI_DRIVERS];
+    bool g_pci_probed[MAX_PCI_DEVICES];
+    size_t g_pci_driver_count = 0;
 
     uint32_t get_pci_address(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset) {
         return (1U << 31) |
@@ -64,6 +69,9 @@ void pci_enable_bus_master(const pci_device &dev) {
 
 void pci_init(void) {
     g_pci_count = 0;
+    for (size_t i = 0; i < MAX_PCI_DEVICES; ++i) {
+        g_pci_probed[i] = false;
+    }
 
     for (uint16_t bus = 0; bus < 256; ++bus) {
         for (uint8_t slot = 0; slot < 32; ++slot) {
@@ -124,4 +132,50 @@ size_t pci_get_device_count(void) {
 
 const pci_device *pci_get_devices(void) {
     return g_pci_devices;
+}
+
+bool pci_register_driver(const pci_driver_desc *desc) {
+    if (!desc || !desc->probe || g_pci_driver_count >= MAX_PCI_DRIVERS) {
+        return false;
+    }
+    for (size_t i = 0; i < g_pci_driver_count; ++i) {
+        if (g_pci_drivers[i] == desc) return true;
+    }
+    g_pci_drivers[g_pci_driver_count++] = desc;
+    return true;
+}
+
+size_t pci_probe_all(void) {
+    size_t matched = 0;
+    for (size_t i = 0; i < g_pci_count; ++i) {
+        if (g_pci_probed[i]) continue;
+        const pci_device &dev = g_pci_devices[i];
+
+        for (size_t d = 0; d < g_pci_driver_count; ++d) {
+            const pci_driver_desc *drv = g_pci_drivers[d];
+            if (!drv || !drv->probe) continue;
+
+            if (drv->vendor_id  != 0xFFFF && drv->vendor_id  != dev.vendor_id)  continue;
+            if (drv->device_id  != 0xFFFF && drv->device_id  != dev.device_id)  continue;
+            if (drv->class_code != 0xFF   && drv->class_code != dev.class_code) continue;
+            if (drv->subclass   != 0xFF   && drv->subclass   != dev.subclass)   continue;
+            if (drv->prog_if    != 0xFF   && drv->prog_if    != dev.prog_if)    continue;
+
+            if (drv->probe(dev)) {
+                g_pci_probed[i] = true;
+                matched++;
+                break;
+            }
+        }
+    }
+    return matched;
+}
+
+void pci_dump_devices(void) {
+    kprintf("[PCI ] Discovered %u PCI Devices:\n", static_cast<unsigned int>(g_pci_count));
+    for (size_t i = 0; i < g_pci_count; ++i) {
+        const pci_device &d = g_pci_devices[i];
+        kprintf("       [%02x:%02x.%u] Vendor: 0x%04x Device: 0x%04x Class: 0x%02x.%02x\n",
+                d.bus, d.slot, d.func, d.vendor_id, d.device_id, d.class_code, d.subclass);
+    }
 }

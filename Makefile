@@ -23,6 +23,7 @@ CXXFLAGS := --target=x86_64-elf \
             -Wall \
             -Wextra \
             -O2 \
+            -MMD -MP \
             $(INC_FLAGS)
 
 LDFLAGS := -T linker.ld \
@@ -40,6 +41,7 @@ SRCS_ASM := $(foreach m,$(MODULES),$(wildcard kernel/src/$(m)/*.S))
 
 OBJS := $(patsubst kernel/src/%.cpp, $(BUILD_DIR)/%.o, $(SRCS_CPP)) \
         $(patsubst kernel/src/%.S, $(BUILD_DIR)/%_asm.o, $(SRCS_ASM))
+DEPS := $(OBJS:.o=.d)
 
 # OS-specific commands
 ifeq ($(OS),Windows_NT)
@@ -59,6 +61,8 @@ endif
 .PHONY: all clean iso run
 
 all: $(KERNEL_ELF)
+
+-include $(DEPS)
 
 $(KERNEL_ELF): $(OBJS) linker.ld
 	@$(call MKDIR,$(BUILD_DIR))

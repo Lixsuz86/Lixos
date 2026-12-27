@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "idt.h"
+#include "driver.h"
 
 // APIC Timer Vector (Vector 32 / 0x20)
 constexpr uint8_t APIC_TIMER_VECTOR = 0x20;
@@ -15,5 +16,8 @@ uint64_t timer_get_ticks(void);
 
 // Software delay (busy wait) in ticks
 void timer_sleep_ticks(uint64_t ticks);
+
+// Get the timer driver descriptor
+const driver *timer_get_driver(void);
 
 #endif // LIXOS_TIMER_H

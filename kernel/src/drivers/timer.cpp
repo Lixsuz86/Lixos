@@ -1,6 +1,7 @@
 #include "timer.h"
 #include "apic.h"
 #include "idt.h"
+#include "string.h"
 
 namespace {
     constexpr uint32_t LAPIC_REG_LVT_TIMER     = 0x320;
@@ -18,6 +19,35 @@ namespace {
         lapic_eoi();
         (void)frame;
     }
+
+    bool timer_drv_init(void) {
+        return true; // Already initialized early for LAPIC timer interrupts
+    }
+
+    size_t timer_drv_read(void *buffer, size_t count) {
+        if (!buffer || count < sizeof(uint64_t)) return 0;
+        uint64_t t = g_ticks;
+        memcpy(buffer, &t, sizeof(uint64_t));
+        return sizeof(uint64_t);
+    }
+
+    int timer_drv_ioctl(uint32_t cmd, void *arg) {
+        if (cmd == driver_ioctl_cmd::GET_STATUS && arg) {
+            *static_cast<uint32_t *>(arg) = 1;
+            return 0;
+        }
+        return -1;
+    }
+
+    const driver g_timer_drv_instance = {
+        "Local APIC Periodic Timer",
+        driver_type::TIMER,
+        timer_drv_init,
+        timer_drv_read,
+        nullptr,
+        timer_drv_ioctl,
+        nullptr
+    };
 }
 
 void timer_init(uint32_t initial_count) {
@@ -45,4 +75,8 @@ void timer_sleep_ticks(uint64_t ticks) {
     while (g_ticks < target) {
         asm volatile("pause");
     }
+}
+
+const driver *timer_get_driver(void) {
+    return &g_timer_drv_instance;
 }

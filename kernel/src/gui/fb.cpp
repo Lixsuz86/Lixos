@@ -1,5 +1,6 @@
 #include "fb.h"
 #include "font.h"
+#include "compositor.h"
 
 namespace {
     struct limine_framebuffer *g_fb = nullptr;
@@ -197,4 +198,52 @@ void fb_console_puts(const char *str) {
     while (*str) {
         fb_console_putc(*str++);
     }
+}
+
+namespace {
+    bool fb_drv_init(void) {
+        return fb_is_available();
+    }
+
+    size_t fb_drv_write(const void *buffer, size_t count) {
+        if (!buffer || count == 0 || !fb_is_available()) return 0;
+        if (compositor_is_available()) {
+            return 0; // Compositor owns raw framebuffer once GUI starts
+        }
+        const char *s = static_cast<const char *>(buffer);
+        for (size_t i = 0; i < count; ++i) {
+            fb_console_putc(s[i]);
+        }
+        return count;
+    }
+
+    int fb_drv_ioctl(uint32_t cmd, void *arg) {
+        if (cmd == driver_ioctl_cmd::GET_STATUS && arg) {
+            *static_cast<uint32_t *>(arg) = fb_is_available() ? 1 : 0;
+            return 0;
+        }
+        if (cmd == driver_ioctl_cmd::DISPLAY_GET_INFO && arg) {
+            if (!fb_is_available()) return -1;
+            uint32_t *info = static_cast<uint32_t *>(arg);
+            info[0] = g_width;
+            info[1] = g_height;
+            info[2] = g_pitch;
+            return 0;
+        }
+        return -1;
+    }
+
+    const driver g_fb_drv_instance = {
+        "Linear Framebuffer Display",
+        driver_type::DISPLAY,
+        fb_drv_init,
+        nullptr,
+        fb_drv_write,
+        fb_drv_ioctl,
+        nullptr
+    };
+}
+
+const driver *fb_get_driver(void) {
+    return &g_fb_drv_instance;
 }

@@ -207,6 +207,7 @@ acpi_info acpi_get_info(void) {
 }
 
 void acpi_shutdown(void) {
+    driver_shutdown_all();
     kprintf("[ACPI] Initiating ACPI System Poweroff...\n");
 
     // If FADT PM1a control block is configured, send ACPI sleep/poweroff command

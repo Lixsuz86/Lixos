@@ -83,14 +83,23 @@ int vfs_mount(const char *mount_point, vfs_node *fs_root) {
         return 0;
     }
 
-    // Lookup mount point target directory
+    // Lookup mount point target directory (optional: supports virtual mountpoints like /dev)
     vfs_node *target = vfs_lookup(mount_point);
-    if (!target) {
-        return -1; // Mount point path not found
+    if (target && target->type != vfs_node_type::DIRECTORY && target->type != vfs_node_type::MOUNTPOINT) {
+        return -1; // Mount point must be a directory
     }
 
-    if (target->type != vfs_node_type::DIRECTORY && target->type != vfs_node_type::MOUNTPOINT) {
-        return -1; // Mount point must be a directory
+    // Update existing mount entry if remounting same path
+    for (size_t i = 0; i < MAX_MOUNTS; ++i) {
+        if (g_mount_table[i].active && k_strcmp(g_mount_table[i].path, mount_point) == 0) {
+            g_mount_table[i].target_node = target;
+            g_mount_table[i].fs_root = fs_root;
+            if (target) {
+                target->type = vfs_node_type::MOUNTPOINT;
+                target->ptr_mount = fs_root;
+            }
+            return 0;
+        }
     }
 
     for (size_t i = 0; i < MAX_MOUNTS; ++i) {
@@ -100,8 +109,10 @@ int vfs_mount(const char *mount_point, vfs_node *fs_root) {
             g_mount_table[i].fs_root = fs_root;
             g_mount_table[i].active = true;
 
-            target->type = vfs_node_type::MOUNTPOINT;
-            target->ptr_mount = fs_root;
+            if (target) {
+                target->type = vfs_node_type::MOUNTPOINT;
+                target->ptr_mount = fs_root;
+            }
             return 0;
         }
     }
@@ -136,16 +147,32 @@ int vfs_unmount(const char *mount_point) {
 }
 
 vfs_node *vfs_lookup(const char *path) {
-    if (!path || !g_vfs_root) {
+    if (!path) {
         return nullptr;
     }
 
-    if (k_strcmp(path, "/") == 0) {
-        return g_vfs_root;
-    }
-
+    // Check active mount table for longest matching prefix (supports virtual mounts like /dev)
     vfs_node *current = g_vfs_root;
     size_t i = 0;
+    size_t best_len = 0;
+    for (size_t m = 0; m < MAX_MOUNTS; ++m) {
+        if (!g_mount_table[m].active || !g_mount_table[m].fs_root) continue;
+        size_t m_len = k_strlen(g_mount_table[m].path);
+        if (m_len > best_len && k_strncmp(path, g_mount_table[m].path, m_len) == 0 &&
+            (path[m_len] == '\0' || path[m_len] == '/')) {
+            best_len = m_len;
+            current = g_mount_table[m].fs_root;
+            i = m_len;
+        }
+    }
+
+    if (!current) {
+        return nullptr;
+    }
+
+    if (best_len == 0 && k_strcmp(path, "/") == 0) {
+        return g_vfs_root;
+    }
 
     while (path[i] == '/') ++i; // Skip leading slashes
 
@@ -398,7 +425,39 @@ int vfs_readdir(int fd, uint32_t index, vfs_dirent *out_dirent) {
         return -1;
     }
 
-    return node->ops->readdir(node, index, out_dirent);
+    int res = node->ops->readdir(node, index, out_dirent);
+    if (res == 0 && node == g_vfs_root) {
+        vfs_dirent tmp{};
+        uint32_t real_count = 0;
+        while (node->ops->readdir(node, real_count, &tmp) == 1) {
+            real_count++;
+        }
+        if (index >= real_count) {
+            uint32_t v_idx = index - real_count;
+            uint32_t seen = 0;
+            for (size_t m = 0; m < MAX_MOUNTS; ++m) {
+                if (g_mount_table[m].active && g_mount_table[m].target_node == nullptr && g_mount_table[m].fs_root) {
+                    const char *mp = g_mount_table[m].path;
+                    if (mp[0] == '/' && mp[1] != '\0') {
+                        bool top_level = true;
+                        for (size_t k = 1; mp[k] != '\0'; ++k) {
+                            if (mp[k] == '/') { top_level = false; break; }
+                        }
+                        if (top_level) {
+                            if (seen == v_idx) {
+                                out_dirent->inode = g_mount_table[m].fs_root->inode;
+                                out_dirent->type  = vfs_node_type::DIRECTORY;
+                                k_strcpy(out_dirent->name, mp + 1);
+                                return 1;
+                            }
+                            seen++;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return res;
 }
 
 int vfs_stat(const char *path, vfs_stat_t *st) {

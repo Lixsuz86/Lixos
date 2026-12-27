@@ -112,7 +112,8 @@ mac_address e1000_get_mac(void);
 int e1000_send_packet(const void *packet, size_t length);
 int e1000_receive_packet(void *out_buffer, size_t max_len);
 
-// Generic driver abstraction interface
+// Generic driver abstraction & PCI probe interface
 const driver *e1000_get_driver(void);
+const pci_driver_desc *e1000_get_pci_driver(void);
 
 #endif // LIXOS_E1000_H

@@ -2,6 +2,7 @@
 #define LIXOS_FB_H
 
 #include "limine.h"
+#include "driver.h"
 #include <stdint.h>
 #include <stddef.h>
 
@@ -38,5 +39,8 @@ void fb_console_set_color(uint32_t fg, uint32_t bg);
 void fb_console_putc(char c);
 void fb_console_puts(const char *str);
 void fb_console_clear(void);
+
+// Get the Display / Framebuffer driver descriptor
+const driver *fb_get_driver(void);
 
 #endif // LIXOS_FB_H

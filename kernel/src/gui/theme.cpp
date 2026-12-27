@@ -5,8 +5,14 @@
 #include "font.h"
 #include "kprint.h"
 #include "wm.h"
+#include "mouse.h"
 
 namespace {
+    constexpr uint32_t MAX_WALLPAPER_TILE_DIM = 64;
+    uint32_t g_wallpaper_tile[MAX_WALLPAPER_TILE_DIM * MAX_WALLPAPER_TILE_DIM];
+    uint32_t g_wallpaper_tile_w = 0;
+    uint32_t g_wallpaper_tile_h = 0;
+
     uint32_t compute_checksum(const uint8_t *data, size_t size) {
         uint32_t sum = 0x55AA55AA;
         for (size_t i = 0; i < size; ++i) {
@@ -31,6 +37,32 @@ namespace {
     }
 }
 
+bool theme_set_wallpaper_tile(const uint32_t *pixels, uint32_t w, uint32_t h) {
+    if (!pixels || w == 0 || h == 0 || w > MAX_WALLPAPER_TILE_DIM || h > MAX_WALLPAPER_TILE_DIM) {
+        return false;
+    }
+    memcpy(g_wallpaper_tile, pixels, static_cast<size_t>(w) * h * sizeof(uint32_t));
+    g_wallpaper_tile_w = w;
+    g_wallpaper_tile_h = h;
+    return true;
+}
+
+void theme_clear_wallpaper_tile(void) {
+    g_wallpaper_tile_w = 0;
+    g_wallpaper_tile_h = 0;
+}
+
+const uint32_t* theme_get_wallpaper_tile(uint32_t &out_w, uint32_t &out_h) {
+    if (g_wallpaper_tile_w == 0 || g_wallpaper_tile_h == 0) {
+        out_w = 0;
+        out_h = 0;
+        return nullptr;
+    }
+    out_w = g_wallpaper_tile_w;
+    out_h = g_wallpaper_tile_h;
+    return g_wallpaper_tile;
+}
+
 bool theme_validate_security(const uint8_t *data, size_t size, const char **out_reason) {
     if (!data || size < sizeof(LixThemeHeader)) {
         if (out_reason) *out_reason = "Package data too small or null";
@@ -44,16 +76,26 @@ bool theme_validate_security(const uint8_t *data, size_t size, const char **out_
 
     const auto *header = reinterpret_cast<const LixThemeHeader *>(data);
 
-    // 1. Magic check
-    if (memcmp(header->magic, LIXTHEME_MAGIC, 8) != 0) {
-        if (out_reason) *out_reason = "Invalid magic identifier (must be 'LIXTHM01')";
+    // 1. Magic & Version check (v1: LIXTHM01, v2: LIXTHM02)
+    bool is_v1 = (memcmp(header->magic, LIXTHEME_MAGIC, 8) == 0 && header->version == LIXTHEME_VERSION);
+    bool is_v2 = (memcmp(header->magic, LIXTHEME_MAGIC_V2, 8) == 0 && header->version == LIXTHEME_VERSION_V2);
+    if (!is_v1 && !is_v2) {
+        if (out_reason) *out_reason = "Invalid magic/version (must be LIXTHM01 v1 or LIXTHM02 v2)";
         return false;
     }
 
-    // 2. Version check
-    if (header->version != LIXTHEME_VERSION) {
-        if (out_reason) *out_reason = "Unsupported format version";
+    size_t hdr_size = is_v2 ? sizeof(LixThemeHeaderV2) : sizeof(LixThemeHeader);
+    if (size < hdr_size) {
+        if (out_reason) *out_reason = "Package truncated inside extended v2 header";
         return false;
+    }
+
+    if (is_v2) {
+        const auto *hdr2 = reinterpret_cast<const LixThemeHeaderV2 *>(data);
+        if (hdr2->wallpaper_style > 4 || hdr2->corner_radius > 24 || hdr2->panel_opacity < 64) {
+            if (out_reason) *out_reason = "Invalid v2 visual parameters out of safe bounds";
+            return false;
+        }
     }
 
     // 3. Size check
@@ -85,13 +127,13 @@ bool theme_validate_security(const uint8_t *data, size_t size, const char **out_
         return false;
     }
 
-    size_t min_header_size = sizeof(LixThemeHeader) + (header->asset_count * sizeof(LixThemeAssetEntry));
+    size_t min_header_size = hdr_size + (header->asset_count * sizeof(LixThemeAssetEntry));
     if (size < min_header_size) {
         if (out_reason) *out_reason = "Package truncated before asset headers";
         return false;
     }
 
-    const auto *assets = reinterpret_cast<const LixThemeAssetEntry *>(data + sizeof(LixThemeHeader));
+    const auto *assets = reinterpret_cast<const LixThemeAssetEntry *>(data + hdr_size);
     for (uint32_t i = 0; i < header->asset_count; ++i) {
         if (!is_safe_string(assets[i].name, sizeof(assets[i].name))) {
             if (out_reason) *out_reason = "Asset name contains illegal non-printable characters";
@@ -104,15 +146,32 @@ bool theme_validate_security(const uint8_t *data, size_t size, const char **out_
         }
 
         uint32_t type_val = assets[i].type;
-        if (type_val < 1 || type_val > 3) {
-            if (out_reason) *out_reason = "Invalid asset type (must be 1: Font, 2: Icon, 3: Cursor)";
+        if (type_val < 1 || type_val > 4) {
+            if (out_reason) *out_reason = "Invalid asset type (must be 1:Font, 2:Icon, 3:Cursor, 4:Wallpaper)";
             return false;
         }
 
-        // If bitmap font, size must be exactly 4096 bytes (256 * 16)
         if (type_val == 1 && assets[i].size != 4096) {
             if (out_reason) *out_reason = "Bitmap font asset must be exactly 4096 bytes";
             return false;
+        }
+
+        if (type_val >= 2 && type_val <= 4) {
+            if (assets[i].size < 8) {
+                if (out_reason) *out_reason = "ARGB pixel asset missing dimension header";
+                return false;
+            }
+            const uint32_t *dims = reinterpret_cast<const uint32_t *>(data + assets[i].offset);
+            uint32_t aw = dims[0];
+            uint32_t ah = dims[1];
+            if (aw == 0 || ah == 0 || aw > MAX_WALLPAPER_TILE_DIM || ah > MAX_WALLPAPER_TILE_DIM) {
+                if (out_reason) *out_reason = "ARGB pixel asset dimensions out of safe bounds (1..64)";
+                return false;
+            }
+            if (assets[i].size != (8U + aw * ah * 4U)) {
+                if (out_reason) *out_reason = "ARGB pixel asset byte size mismatch";
+                return false;
+            }
         }
     }
 
@@ -141,8 +200,8 @@ bool theme_validate_security(const uint8_t *data, size_t size, const char **out_
     }
 
     // 8. Checksum verification
-    // Payload checksum is computed from offset 12 (after magic and total_size/checksum) to end of file
-    size_t check_start = sizeof(LixThemeHeader);
+    // Payload checksum is computed after header (v1 or v2) to end of file
+    size_t check_start = hdr_size;
     uint32_t computed = compute_checksum(data + check_start, size - check_start);
     if (computed != header->checksum) {
         if (out_reason) *out_reason = "Package checksum mismatch (data corruption or unauthorized tampering detected)";
@@ -211,7 +270,169 @@ int theme_export_package(const char *filepath, const ThemeConfig &theme, const c
         return -2;
     }
 
-    kprintf("[THEME] Exported theme '%s' -> '%s' (%u bytes, Assets: %u)\n",
+    kprintf("[THEME] Exported theme v1 '%s' -> '%s' (%u bytes, Assets: %u)\n",
+            theme.name, filepath, static_cast<unsigned int>(total_size), static_cast<unsigned int>(asset_count));
+    return 0;
+}
+
+int theme_export_package_v2(const char *filepath, const ThemeConfig &theme, const char *author,
+                            bool bundle_font, bool bundle_cursor, bool bundle_wallpaper) {
+    if (!filepath) return -1;
+
+    uint32_t asset_count = 0;
+    uint32_t payload_bytes = 0;
+
+    if (bundle_font) {
+        asset_count++;
+        payload_bytes += sizeof(font8x16);
+    }
+
+    constexpr uint32_t CW = 12, CH = 18;
+    constexpr uint32_t CUR_BYTES = 8U + CW * CH * 4U;
+    if (bundle_cursor) {
+        asset_count++;
+        payload_bytes += CUR_BYTES;
+    }
+
+    constexpr uint32_t IW = 16, IH = 16;
+    constexpr uint32_t ICO_BYTES = 8U + IW * IH * 4U;
+    asset_count++;
+    payload_bytes += ICO_BYTES;
+
+    constexpr uint32_t WW = 32, WH = 32;
+    constexpr uint32_t WP_BYTES = 8U + WW * WH * 4U;
+    if (bundle_wallpaper) {
+        asset_count++;
+        payload_bytes += WP_BYTES;
+    }
+
+    uint32_t table_offset = sizeof(LixThemeHeaderV2);
+    uint32_t data_offset  = table_offset + (asset_count * sizeof(LixThemeAssetEntry));
+    uint32_t total_size   = data_offset + payload_bytes;
+
+    uint8_t *buf = static_cast<uint8_t *>(kmalloc(total_size));
+    if (!buf) return -1;
+    memset(buf, 0, total_size);
+
+    auto *hdr2 = reinterpret_cast<LixThemeHeaderV2 *>(buf);
+    LixThemeHeader &h = hdr2->base;
+    memcpy(h.magic, LIXTHEME_MAGIC_V2, 8);
+    strncpy(h.name, theme.name, sizeof(h.name) - 1);
+    strncpy(h.author, author ? author : "LixOS User", sizeof(h.author) - 1);
+    h.version = LIXTHEME_VERSION_V2;
+    h.layout = static_cast<uint32_t>(theme.layout);
+    h.accent_color = theme.accent_color;
+    h.desktop_bg = theme.desktop_bg;
+    h.window_bg = theme.window_bg;
+    h.titlebar_active_bg = theme.titlebar_active_bg;
+    h.titlebar_inactive_bg = theme.titlebar_inactive_bg;
+    h.titlebar_fg = theme.titlebar_fg;
+    h.panel_bg = theme.panel_bg;
+    h.border_color = theme.border_color;
+    h.asset_count = asset_count;
+    h.total_size = total_size;
+
+    hdr2->wallpaper_style  = static_cast<uint32_t>(theme.wallpaper_style);
+    hdr2->wallpaper_color2 = theme.wallpaper_color2;
+    hdr2->corner_radius    = theme.corner_radius;
+    hdr2->shadow_alpha     = theme.shadow_alpha;
+    hdr2->panel_opacity    = theme.panel_opacity;
+
+    auto *assets = reinterpret_cast<LixThemeAssetEntry *>(buf + table_offset);
+    uint32_t cur_asset = 0;
+    uint32_t cur_off   = data_offset;
+
+    if (bundle_font) {
+        strncpy(assets[cur_asset].name, "font8x16", 31);
+        assets[cur_asset].type = static_cast<uint32_t>(LixAssetType::BITMAP_FONT);
+        assets[cur_asset].offset = cur_off;
+        assets[cur_asset].size = sizeof(font8x16);
+        memcpy(buf + cur_off, font8x16, sizeof(font8x16));
+        cur_off += sizeof(font8x16);
+        cur_asset++;
+    }
+
+    if (bundle_cursor) {
+        static const char *cur_shape[18] = {
+            "B...........", "BB..........", "BAB.........", "BAAB........",
+            "BAAAB.......", "BAAAAB......", "BAAAAAB.....", "BAAAAAAB....",
+            "BAAAAAAAB...", "BAAAAAAAAB..", "BAAAABBBBB..", "BAAB........",
+            "BABB........", "BB.B........", "B..B........", "...B........",
+            "............", "............"
+        };
+        strncpy(assets[cur_asset].name, "cursor_themed", 31);
+        assets[cur_asset].type = static_cast<uint32_t>(LixAssetType::CURSOR_ARGB);
+        assets[cur_asset].offset = cur_off;
+        assets[cur_asset].size = CUR_BYTES;
+        uint32_t *out = reinterpret_cast<uint32_t *>(buf + cur_off);
+        out[0] = CW;
+        out[1] = CH;
+        uint32_t *px = out + 2;
+        for (uint32_t r = 0; r < CH; ++r) {
+            for (uint32_t c = 0; c < CW; ++c) {
+                char ch = cur_shape[r][c];
+                px[r * CW + c] = (ch == 'B') ? 0xFF000000U : ((ch == 'A') ? theme.accent_color : 0x00000000U);
+            }
+        }
+        cur_off += CUR_BYTES;
+        cur_asset++;
+    }
+
+    // Icon asset (themed badge 16x16)
+    {
+        strncpy(assets[cur_asset].name, "icon_badge", 31);
+        assets[cur_asset].type = static_cast<uint32_t>(LixAssetType::ICON_ARGB);
+        assets[cur_asset].offset = cur_off;
+        assets[cur_asset].size = ICO_BYTES;
+        uint32_t *out = reinterpret_cast<uint32_t *>(buf + cur_off);
+        out[0] = IW;
+        out[1] = IH;
+        uint32_t *px = out + 2;
+        for (uint32_t r = 0; r < IH; ++r) {
+            for (uint32_t c = 0; c < IW; ++c) {
+                bool border = (r == 0 || c == 0 || r == IH - 1 || c == IW - 1);
+                px[r * IW + c] = border ? theme.accent_color : theme.panel_bg;
+            }
+        }
+        cur_off += ICO_BYTES;
+        cur_asset++;
+    }
+
+    if (bundle_wallpaper) {
+        strncpy(assets[cur_asset].name, "wallpaper_tile", 31);
+        assets[cur_asset].type = static_cast<uint32_t>(LixAssetType::WALLPAPER_ARGB);
+        assets[cur_asset].offset = cur_off;
+        assets[cur_asset].size = WP_BYTES;
+        uint32_t *out = reinterpret_cast<uint32_t *>(buf + cur_off);
+        out[0] = WW;
+        out[1] = WH;
+        uint32_t *px = out + 2;
+        for (uint32_t r = 0; r < WH; ++r) {
+            for (uint32_t c = 0; c < WW; ++c) {
+                bool grid = (r == 0 || c == 0);
+                px[r * WW + c] = grid ? color::lerp(theme.desktop_bg, theme.accent_color, 1, 5)
+                                      : color::lerp(theme.desktop_bg, theme.wallpaper_color2, r, WH - 1);
+            }
+        }
+        cur_off += WP_BYTES;
+        cur_asset++;
+    }
+
+    h.checksum = compute_checksum(buf + sizeof(LixThemeHeaderV2), total_size - sizeof(LixThemeHeaderV2));
+
+    int fd = vfs_open(filepath, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd < 0) {
+        kfree(buf);
+        return -1;
+    }
+    int64_t written = vfs_write(fd, buf, total_size);
+    vfs_close(fd);
+    kfree(buf);
+    if (written != static_cast<int64_t>(total_size)) {
+        return -2;
+    }
+
+    kprintf("[THEME] Exported theme v2 '%s' -> '%s' (%u bytes, Assets: %u)\n",
             theme.name, filepath, static_cast<unsigned int>(total_size), static_cast<unsigned int>(asset_count));
     return 0;
 }
@@ -256,7 +477,8 @@ int theme_import_package(const char *filepath, ThemeConfig *out_theme) {
     }
 
     const auto *header = reinterpret_cast<const LixThemeHeader *>(buf);
-    kprintf("[THEME] Package '%s' successfully imported:\n", filepath);
+    bool is_v2 = (header->version == LIXTHEME_VERSION_V2);
+    kprintf("[THEME] Package v%u '%s' successfully imported:\n", header->version, filepath);
     kprintf("        Name: '%s' | Author: '%s' | Layout: %s\n",
             header->name, header->author,
             (header->layout == 0) ? "Windows 10 Classic" : "macOS GNOME Dock");
@@ -265,6 +487,7 @@ int theme_import_package(const char *filepath, ThemeConfig *out_theme) {
 
     if (out_theme) {
         strncpy(out_theme->name, header->name, sizeof(out_theme->name) - 1);
+        out_theme->name[sizeof(out_theme->name) - 1] = '\0';
         out_theme->accent_color = header->accent_color;
         out_theme->desktop_bg = header->desktop_bg;
         out_theme->window_bg = header->window_bg;
@@ -274,6 +497,32 @@ int theme_import_package(const char *filepath, ThemeConfig *out_theme) {
         out_theme->panel_bg = header->panel_bg;
         out_theme->border_color = header->border_color;
         out_theme->layout = static_cast<DesktopLayout>(header->layout);
+
+        if (is_v2) {
+            const auto *hdr2 = reinterpret_cast<const LixThemeHeaderV2 *>(buf);
+            out_theme->wallpaper_style  = static_cast<WallpaperStyle>(hdr2->wallpaper_style);
+            out_theme->wallpaper_color2 = hdr2->wallpaper_color2;
+            out_theme->corner_radius    = hdr2->corner_radius;
+            out_theme->shadow_alpha     = hdr2->shadow_alpha;
+            out_theme->panel_opacity    = hdr2->panel_opacity;
+
+            const auto *assets = reinterpret_cast<const LixThemeAssetEntry *>(buf + sizeof(LixThemeHeaderV2));
+            for (uint32_t i = 0; i < header->asset_count; ++i) {
+                if (assets[i].type == static_cast<uint32_t>(LixAssetType::CURSOR_ARGB)) {
+                    const uint32_t *dims = reinterpret_cast<const uint32_t *>(buf + assets[i].offset);
+                    mouse_set_custom_cursor(dims + 2, dims[0], dims[1]);
+                } else if (assets[i].type == static_cast<uint32_t>(LixAssetType::WALLPAPER_ARGB)) {
+                    const uint32_t *dims = reinterpret_cast<const uint32_t *>(buf + assets[i].offset);
+                    theme_set_wallpaper_tile(dims + 2, dims[0], dims[1]);
+                }
+            }
+        } else {
+            out_theme->wallpaper_style  = WallpaperStyle::SOLID;
+            out_theme->wallpaper_color2 = header->desktop_bg;
+            out_theme->corner_radius    = 4;
+            out_theme->shadow_alpha     = 95;
+            out_theme->panel_opacity    = 245;
+        }
     }
 
     kfree(buf);
@@ -284,14 +533,16 @@ bool theme_apply_package(const char *filepath) {
     ThemeConfig cfg{};
     int res = theme_import_package(filepath, &cfg);
     if (res == 0) {
-        wm_set_theme(cfg);
+        wm_apply_theme_with_snapshot(cfg);
         wm_render();
         kprintf("[THEME] Theme '%s' applied to Window Manager successfully.\n", cfg.name);
         return true;
     }
 
     // On any error or security violation, ensure safe fallback is active
-    wm_set_theme(themes::WINDOWS_10_DARK);
+    mouse_reset_cursor();
+    theme_clear_wallpaper_tile();
+    wm_reset_default_theme();
     wm_render();
     kprintf("[THEME] Safe fallback theme 'Windows 10 Dark' restored.\n");
     return false;

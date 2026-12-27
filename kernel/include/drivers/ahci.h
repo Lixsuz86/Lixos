@@ -26,7 +26,8 @@ bool disk_write_sectors(uint64_t lba, uint32_t count, const void *buffer);
 // Check if disk is available
 bool disk_is_available(void);
 
-// Get the driver descriptor
+// Get the driver descriptor & PCI probe descriptor
 const driver *ahci_get_driver(void);
+const pci_driver_desc *ahci_get_pci_driver(void);
 
 #endif // LIXOS_AHCI_H

@@ -35,4 +35,19 @@ bool pci_find_device(uint8_t class_code, uint8_t subclass, uint8_t prog_if, pci_
 size_t pci_get_device_count(void);
 const pci_device *pci_get_devices(void);
 
+// PCI Driver Probe Registry (Milestone 13.2)
+struct pci_driver_desc {
+    const char *name;
+    uint16_t    vendor_id;   // 0xFFFF = wildcard
+    uint16_t    device_id;   // 0xFFFF = wildcard
+    uint8_t     class_code;  // 0xFF   = wildcard
+    uint8_t     subclass;    // 0xFF   = wildcard
+    uint8_t     prog_if;     // 0xFF   = wildcard
+    bool      (*probe)(const pci_device &dev);
+};
+
+bool pci_register_driver(const pci_driver_desc *desc);
+size_t pci_probe_all(void);
+void pci_dump_devices(void);
+
 #endif // LIXOS_PCI_H

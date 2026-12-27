@@ -21,6 +21,10 @@ constexpr uint64_t SYS_BIND    = 12;
 constexpr uint64_t SYS_CONNECT = 13;
 constexpr uint64_t SYS_SEND    = 14;
 constexpr uint64_t SYS_RECV    = 15;
+constexpr uint64_t SYS_GUI_CREATE_WINDOW  = 16;
+constexpr uint64_t SYS_GUI_PRESENT        = 17;
+constexpr uint64_t SYS_GUI_POLL_EVENT     = 18;
+constexpr uint64_t SYS_GUI_DESTROY_WINDOW = 19;
 
 // POSIX-compatible Error Numbers (returned as negative values)
 constexpr int64_t ENOSYS       = 38;  // Function not implemented
@@ -36,6 +40,7 @@ constexpr int64_t ETIMEDOUT    = 110; // Connection timed out
 
 struct vfs_dirent;
 struct sockaddr_in;
+struct GuiEvent;
 
 // Initialize MSRs (STAR, LSTAR, SFMASK, EFER.SCE) for fast syscall/sysret
 void syscall_init(void);
@@ -60,6 +65,10 @@ int64_t sys_bind(int fd, const sockaddr_in *addr, uint32_t addrlen);
 int64_t sys_connect(int fd, const sockaddr_in *addr, uint32_t addrlen);
 int64_t sys_send(int fd, const void *buf, size_t len, int flags);
 int64_t sys_recv(int fd, void *buf, size_t len, int flags);
+int64_t sys_gui_create_window(const char *title, int32_t x, int32_t y, uint32_t w, uint32_t h);
+int64_t sys_gui_present(uint32_t win_id, const uint32_t *pixels, uint32_t w, uint32_t h);
+int64_t sys_gui_poll_event(uint32_t win_id, GuiEvent *out);
+int64_t sys_gui_destroy_window(uint32_t win_id);
 
 // Userspace library wrapper macro for invoking syscall from user mode
 inline int64_t lixos_syscall(uint64_t num, uint64_t a1 = 0, uint64_t a2 = 0, uint64_t a3 = 0, uint64_t a4 = 0, uint64_t a5 = 0) {

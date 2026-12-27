@@ -10,6 +10,8 @@
 #include "irq_lock.h"
 #include "elf.h"
 #include "socket.h"
+#include "wm.h"
+#include "compositor.h"
 
 extern "C" void syscall_entry(void);
 extern "C" uint64_t g_kernel_syscall_stack_top;
@@ -315,12 +317,85 @@ int64_t sys_recv(int fd, void *buf, size_t len, int flags) {
     return socket_recv(sock->id, buf, len, flags);
 }
 
+int64_t sys_gui_create_window(const char *title, int32_t x, int32_t y, uint32_t w, uint32_t h) {
+    g_syscall_count = g_syscall_count + 1;
+    if (!title || w < 64 || h < 48 || w > 1600 || h > 1000) {
+        return -EINVAL;
+    }
+    Window *win = wm_create_window(title, x, y, static_cast<int32_t>(w), static_cast<int32_t>(h));
+    if (!win) {
+        return -ENOMEM;
+    }
+    Process *cur = process_get_current();
+    win->owner_pid = (cur != nullptr) ? cur->pid : 0;
+    return static_cast<int64_t>(win->id);
+}
+
+int64_t sys_gui_present(uint32_t win_id, const uint32_t *pixels, uint32_t w, uint32_t h) {
+    g_syscall_count = g_syscall_count + 1;
+    if (!pixels || w == 0 || h == 0 || w > 1920 || h > 1080) {
+        return -EINVAL;
+    }
+    Window *win = wm_get_window_by_id(win_id);
+    if (!win || !win->surface.pixels) {
+        return -EBADF;
+    }
+    Process *cur = process_get_current();
+    if (cur && cur->pid != 0 && win->owner_pid != 0 && win->owner_pid != cur->pid) {
+        return -EACCES;
+    }
+
+    uint32_t copy_w = (w < win->surface.width) ? w : win->surface.width;
+    uint32_t copy_h = (h < win->surface.height) ? h : win->surface.height;
+    uint32_t dst_stride = win->surface.pitch / 4;
+    for (uint32_t py = 0; py < copy_h; ++py) {
+        memcpy(win->surface.pixels + (py * dst_stride),
+               pixels + (py * w),
+               static_cast<size_t>(copy_w) * sizeof(uint32_t));
+    }
+
+    wm_mark_dirty();
+    if (compositor_is_available()) {
+        compositor_damage(win->x, win->y, static_cast<int32_t>(copy_w), static_cast<int32_t>(copy_h));
+        wm_render();
+    }
+    return 0;
+}
+
+int64_t sys_gui_poll_event(uint32_t win_id, GuiEvent *out) {
+    g_syscall_count = g_syscall_count + 1;
+    if (!out) {
+        return -EINVAL;
+    }
+    Window *win = wm_get_window_by_id(win_id);
+    if (!win) {
+        return -EBADF;
+    }
+    Process *cur = process_get_current();
+    if (cur && cur->pid != 0 && win->owner_pid != 0 && win->owner_pid != cur->pid) {
+        return -EACCES;
+    }
+    return wm_pop_event(win, out) ? 1 : 0;
+}
+
+int64_t sys_gui_destroy_window(uint32_t win_id) {
+    g_syscall_count = g_syscall_count + 1;
+    Window *win = wm_get_window_by_id(win_id);
+    if (!win) {
+        return -EBADF;
+    }
+    Process *cur = process_get_current();
+    if (cur && cur->pid != 0 && win->owner_pid != 0 && win->owner_pid != cur->pid) {
+        return -EACCES;
+    }
+    wm_destroy_window(win);
+    return 0;
+}
+
 // -----------------------------------------------------------------------------
 // Central Syscall Dispatcher (Called from syscall_entry.S)
 // -----------------------------------------------------------------------------
 extern "C" int64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    (void)a5;
-
     switch (num) {
         case SYS_EXIT:
             return sys_exit(static_cast<int>(a1));
@@ -369,6 +444,20 @@ extern "C" int64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint
 
         case SYS_RECV:
             return sys_recv(static_cast<int>(a1), reinterpret_cast<void*>(a2), static_cast<size_t>(a3), static_cast<int>(a4));
+
+        case SYS_GUI_CREATE_WINDOW:
+            return sys_gui_create_window(reinterpret_cast<const char*>(a1), static_cast<int32_t>(a2),
+                                         static_cast<int32_t>(a3), static_cast<uint32_t>(a4), static_cast<uint32_t>(a5));
+
+        case SYS_GUI_PRESENT:
+            return sys_gui_present(static_cast<uint32_t>(a1), reinterpret_cast<const uint32_t*>(a2),
+                                   static_cast<uint32_t>(a3), static_cast<uint32_t>(a4));
+
+        case SYS_GUI_POLL_EVENT:
+            return sys_gui_poll_event(static_cast<uint32_t>(a1), reinterpret_cast<GuiEvent*>(a2));
+
+        case SYS_GUI_DESTROY_WINDOW:
+            return sys_gui_destroy_window(static_cast<uint32_t>(a1));
 
         default:
             // Unregistered / invalid syscall number: return -ENOSYS cleanly without crash

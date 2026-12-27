@@ -374,6 +374,55 @@ Bu belge, **LixOS v2** 64-bit freestanding işletim sistemi çekirdeğinin (C++2
 
 ---
 
+## 📌 Faz 3: Temel Driver Sistemi, GUI Render Motoru & Ek Kişiselleştirmeler (Milestone 13 - 15)
+
+### Milestone 13: Gelişmiş Temel Driver Sistemi, Display Driver & `/dev` VFS Köprüsü
+- **13.1 Driver Altyapısı & Yaşam Döngüsü (`driver.h`, `driver.cpp`):**
+  - `driver` sözleşmesi `ioctl(cmd, arg)` ve `shutdown()` kancalarıyla genişletildi; her sürücü için durum (`REGISTERED`, `ACTIVE`, `FAILED`, `SHUTDOWN`) ve `R`/`W`/`IOCTL` çağrı sayaçlarını izleyen `driver_info` tablosu kuruldu.
+  - Tekrarlı kayıt koruması, `driver_find_by_name()`, `driver_read()`, `driver_write()`, `driver_ioctl()`, `driver_dump_table()` ve ters sırada `driver_shutdown_all()` (`acpi_shutdown()` içine entegre) eklendi.
+- **13.2 PCI / Bus Probe & Tam Sistem Kayıtları (`pci.h`, `pci.cpp`):**
+  - `pci_driver_desc` eşleştirme tablosu, `pci_register_driver()` ve `pci_probe_all()` ile AHCI SATA ve Intel e1000 sürücüleri otomatik PCI probe modeline taşındı.
+  - `COM1 Serial UART`, `Linear Framebuffer Display`, `PS/2 Keyboard`, `CMOS RTC`, `LAPIC Timer`, `ACPI`, `AHCI SATA`, `PS/2 Mouse` ve `Intel e1000` olmak üzere 9 temel sürücü tek merkezli kayıt sisteminde birleştirildi.
+- **13.3 Display Driver & `/dev` VFS Cihaz Köprüsü (`fb.cpp`, `devfs.h`, `devfs.cpp`, `vfs.cpp`):**
+  - `Linear Framebuffer Display` sürücüsü `DISPLAY_GET_INFO` (genişlik, yükseklik, pitch) `ioctl` desteğiyle kaydedildi.
+  - `vfs.cpp` içine sanal bağlama noktası (virtual mountpoint) önek eşlemesi ve `/` kök listeleme desteği eklenerek `/dev` üzerinde `devfs` bağlandı (`/dev/serial`, `/dev/kbd`, `/dev/mouse`, `/dev/rtc`, `/dev/timer`, `/dev/disk0`, `/dev/fb0`, `/dev/null`).
+- **Doğrulama (`build/serial.log` + Ekran Görüntüsü):**
+  - `build/serial.log`: 9 sürücünün tamamı `ACTIVE` durumda doğrulandı; `DISPLAY_GET_INFO` (`1920x1080, pitch=7680`), `STORAGE_BLK_SIZE` (`512 B`), `NET_GET_MAC`/`NET_GET_LINK` (`UP`), `MOUSE_GET_POS` ve `/dev/disk0` üzerinden ham ext2 superblock magic (`0xef53`) + `/dev/rtc` + `/dev/null` doğrulandı (`[SUCCESS] Milestone 13 Complete`).
+  - Ekran Görüntüsü: Odaklı Terminal penceresinde `ls /dev` ve `cat /dev/rtc` (`2026-12-20 15:34:03`) çıktılarının masaüstü üzerinde sorunsuz görüntülendiği teyit edildi.
+
+### Milestone 14: Yeni Nesil GUI Render Motoru (`compositor`, `wm`, GUI IPC)
+- **14.1 Çoklu Dirty-Rect Compositor (`compositor.h`, `compositor.cpp`):**
+  - Tek büyük bounding-box yaklaşımı yerine `MAX_DIRTY_RECTS = 32` kapasiteli ayrık dirty-rect kuyruğu ve örtüşen/bitişik bölgeleri birleştiren (rect coalescing) algoritma kuruldu; `compositor_get_dirty_count()` ve `compositor_get_stats()` eklendi.
+- **14.2 Gelişmiş 2D Çizim Primitifleri & Scissor Stack (`compositor.h`, `compositor.cpp`):**
+  - `MAX_SCISSOR_DEPTH = 16` kırpma yığını (`compositor_push_clip`, `compositor_pop_clip`, `compositor_get_clip`) tüm çizim primitiflerine bağlandı.
+  - Saf tamsayı tabanlı (SSE/float kullanmayan) anti-aliased yuvarlatılmış dikdörtgenler (`compositor_fill_rounded_rect`, `compositor_draw_rounded_rect`), anti-aliased daireler (`compositor_fill_circle_aa`), dikey/yatay lineer gradyan (`compositor_fill_gradient_v`, `compositor_fill_gradient_h`) ve yumuşak pencere düşme gölgeleri (`compositor_draw_soft_shadow`) eklendi.
+- **14.3 Ölçeklenebilir Tipografi, İkon Motoru & Canlı Pencere Boyutlandırma (`compositor.cpp`, `wm.h`, `wm.cpp`):**
+  - Ölçeklenebilir bitmap yazı tipi (`compositor_draw_char_scaled`, `compositor_draw_string_scaled`, `wm_draw_string_scaled_surface`) ve gömülü vektörel/piksel ikon çizicisi (`compositor_draw_icon`, `IconId`) eklendi.
+  - Kenar/köşe tutamaçlarından canlı pencere boyutlandırma (`wm_resize_window`, `MIN_WINDOW_W = 240`, `MIN_WINDOW_H = 140`, `RESIZE_BORDER_PX = 5`) ve sağ-alt boyutlandırma tutamacı göstergesi implemente edildi; masaüstü chrome'u (gradyan başlık çubukları, yumuşak gölgeler, AA trafik ışıkları, yuvarlatılmış dock/start menü) güncellendi.
+- **14.4 Userspace GUI Protokolü / Surface IPC (`syscall.h`, `syscall.cpp`, `wm.h`, `wm.cpp`):**
+  - Ring 3 GUI syscall'ları eklendi: `SYS_GUI_CREATE_WINDOW (16)`, `SYS_GUI_PRESENT (17)`, `SYS_GUI_POLL_EVENT (18)`, `SYS_GUI_DESTROY_WINDOW (19)`.
+  - Pencere bazlı `MAX_WIN_EVENTS = 32` olay halka tamponu (`GuiEvent`: `KEY`, `MOUSE_MOVE`, `MOUSE_DOWN`, `MOUSE_UP`, `RESIZE`, `CLOSE`) kuruldu.
+- **Doğrulama (`build/serial.log` + Ekran Görüntüleri):**
+  - `build/serial.log`: `14.1 Multi-Dirty-Rect Queue Verified: rects=2, pixels=1424`, `14.2 Scissor Stack & 2D Primitives Verified`, `14.3 Scalable Fonts, Vector Icons & Live Window Resizing Verified`, `14.4 Userspace GUI IPC Syscalls (16..19) & Event Ring Buffer Verified`, `[SUCCESS] Milestone 14 Complete: Next-Gen GUI Render Engine Verified.`
+  - Ekran Görüntüleri (`build/screen.png` & `build/screen_macos.png`): QEMU 1920x1080 Windows 10 Dark ve macOS Monterey Dark modlarında pencere düşme gölgeleri, gradyan başlık çubukları, AA trafik ışıkları, boyutlandırma tutamaçları ve yüzer dock/ikonların görsel olarak düzgün renderlandığı doğrulandı.
+
+### Milestone 15: Ek Kişiselleştirmeler & Masaüstü Deneyimi
+- **15.1 Duvar Kağıdı & Arka Plan Motoru (`theme.h`, `theme.cpp`, `wm.cpp`):**
+  - `WallpaperStyle` (`SOLID`, `GRADIENT_OCEAN`, `GRID_CYBER`, `SUNSET_AURORA`, `CUSTOM_ASSET`) eklendi; prosedürel gradyan/ızgara/aurora arka planları ve `theme_get_wallpaper_tile()` ile `.lixtheme` v2'den gelen pasif piksel tile desteği sağlandı.
+- **15.2 `.lixtheme` v2 Genişletilmiş Tema Formatı (`theme.h`, `theme.cpp`, `mouse.h`, `mouse.cpp`):**
+  - Geriye uyumlu `LIXTHM01` yanında `LIXTHM02` (`LixThemeHeaderV2`: `wallpaper_style`, `wallpaper_color2`, `corner_radius`, `shadow_alpha`, `panel_opacity`) ve `WALLPAPER_ARGB` / `CURSOR_ARGB` / `ICON_ARGB` pasif varlık desteği eklendi; çalıştırılabilir kod (`ELF`, `#!`, header `MZ`) güvenlik taraması v2 için korundu.
+  - `mouse_set_custom_cursor()` / `mouse_reset_cursor()` ile temaya özel ARGB fare imleci desteği eklendi.
+- **15.3 Görsel Ayarlar & Güvenli Geri Dönüş (`wm.h`, `wm.cpp`, `main.cpp`):**
+  - `wm_apply_theme_with_snapshot()`, `wm_rollback_theme()` ve `wm_reset_default_theme()` eklendi.
+  - `LixOS System Settings` penceresi 5'li canlı vurgu rengi paleti, duvar kağıdı seçici (`Solid`/`Ocean`/`Cyber`/`Aurora`), köşe yuvarlaklığı (`Sharp`/`Soft`/`Round`), `Export v2` / `Import .lix` / `Rollback` / `Default` butonlarıyla güncellendi.
+- **15.4 Masaüstü Araçları & `LixOS Files` (`wm.cpp`, `main.cpp`):**
+  - Gerçek VFS/ext2 ve `/dev` dizinlerini listeleyen, dosya içeriği önizleyen `LixOS Files` penceresi, sol masaüstü kısayol ikonları (`Files`, `Terminal`, `Settings`) ve zaman aşımı destekli toast bildirim alanı (`wm_show_toast`) eklendi.
+- **Doğrulama (`build/serial.log` + Ekran Görüntüleri):**
+  - `build/serial.log`: `15.1 Procedural Wallpaper Engine Verified`, `15.2 .lixtheme v2 Verified: Cursor + Passive Wallpaper Assets + ELF Security Guard`, `15.3 Personalization Snapshot Rollback & Default Reset Verified`, `15.4 LixOS Files Explorer (10 entries), Desktop Icons & Toast Verified`, `[SUCCESS] Milestone 15 Complete`.
+  - Ekran Görüntüleri (`build/screen.png` & `build/screen_macos.png`): QEMU 1920x1080 Windows 10 Dark ve macOS Monterey Dark modlarında masaüstü kısayol ikonları, `LixOS Files`, güncellenmiş `LixOS System Settings`, duvar kağıdı efektleri ve toast bildirimi görsel olarak doğrulandı.
+
+---
+
 ## 📊 Mevcut Durum Tablosu
 
 | Milestone | Kapsam | Durum | Doğrulama Yöntemi |
@@ -391,8 +440,13 @@ Bu belge, **LixOS v2** 64-bit freestanding işletim sistemi çekirdeğinin (C++2
 | **12.1** | NIC Sürücüsü (Intel e1000 Gigabit Ethernet & Ring Buffers) | ✅ **TAMAMLANDI** | QEMU + Çift Doğrulama (`serial.log` + `screen.png`) |
 | **12.2** | Temel Protokoller (Ethernet, ARP, IPv4, ICMP Ping, UDP, TCP) | ✅ **TAMAMLANDI** | QEMU + Çift Doğrulama (`serial.log` + `screen.png`) |
 | **12.3** | Soket Arayüzü (Syscall'lar & Userspace Ağ Erişimi) | ✅ **TAMAMLANDI** | QEMU + Çift Doğrulama (`serial.log` + `screen.png`) |
+| **13** | Gelişmiş Temel Driver Sistemi, Display Driver & `/dev` VFS | ✅ **TAMAMLANDI** | QEMU + Çift Doğrulama (`serial.log` + ekran görüntüsü) |
+| **14** | Yeni Nesil GUI Render Motoru (DirtyRect, 2D, Resize, GUI IPC) | ✅ **TAMAMLANDI** | QEMU + Çift Doğrulama (`serial.log` + `screen.png` / `screen_macos.png`) |
+| **15** | Ek Kişiselleştirmeler & Masaüstü Deneyimi (`Wallpaper`, `.lixtheme` v2, `Files`) | ✅ **TAMAMLANDI** | QEMU + Çift Doğrulama (`serial.log` + `screen.png` / `screen_macos.png`) |
 
 ---
+
+## 🏆 Faz 3 (Milestone 13 - 15) Başarıyla Tamamlandı!
 
 ## 🏆 Faz 2 (Milestone 7 - 12) Başarıyla Tamamlandı!
 LixOS v2, Freestanding x86_64 çekirdek mimarisinde depolama (AHCI/ext2/CryptFS), süreç modeli (Ring 3/Preemptive Scheduler/ELF64), modern grafik masaüstü (1920x1080 Compositor/Window Manager/Dual Layout/Theme Packages) ve tam ağ yığını (Intel e1000/ARP/IPv4/ICMP/UDP/TCP/Socket Syscall API/Userspace Net Access) özelliklerini başarıyla kazanmıştır.
